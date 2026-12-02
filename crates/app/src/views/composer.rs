@@ -14,7 +14,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClipboardEntry, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Image,
+    App, ClipboardEntry, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Image,
     ImageFormat, ObjectFit, PathPromptOptions, SharedString, Subscription, Task, Window, deferred, div, img, px,
 };
 use signal_backend::{Command, LinkPreviewDraft, OutgoingFile, OutgoingImage, OutgoingViewOnce};
@@ -1308,6 +1308,15 @@ impl Composer {
         }
     }
 
+    /// Desktop's `removeLinkPreview` (`ts/services/LinkPreview`): the card
+    /// goes but its link isn't dismissed, as ⌘P would.
+    fn drop_link_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(staged) = self.link_preview.take() {
+            staged.release(cx);
+        }
+        self.preview_task = None;
+    }
+
     /// Keeps the staged preview in step with the draft's first link.
     fn update_link_preview(&mut self, text: &str, cx: &mut Context<Self>) {
         // An edit keeps its preview while its link is in the text, even one
@@ -1315,6 +1324,13 @@ impl Composer {
         if self.editing.is_some()
             && self.link_preview.as_ref().is_some_and(|p| signal_backend::link_preview::is_valid(text, &p.url))
         {
+            return;
+        }
+        // Nor while photos or files are staged: Desktop's
+        // `onEditorStateChange` (`ts/state/ducks/composer`) doesn't grab a
+        // preview then, and adding them removed any it had.
+        if self.editing.is_none() && (!self.images.is_empty() || !self.files.is_empty()) {
+            self.drop_link_preview(cx);
             return;
         }
         // A message with attachments has no preview, edited or not.
@@ -1509,8 +1525,15 @@ impl Composer {
 
     /// Reads files off the UI thread and queues them: images to send as
     /// photos, anything else as a file. An MP4 is read as a video there
-    /// too, for its length and bitrate.
-    fn add_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// too, for its length and bitrate. Picked, pasted and dropped files
+    /// (a drop anywhere on the chat) all come here, as they all go through
+    /// Desktop's `processAttachments` (`ts/state/ducks/composer`): ignored,
+    /// without a word as there, while editing a message or recording one,
+    /// and the link preview goes.
+    pub(crate) fn add_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() || self.recording.is_some() {
+            return;
+        }
         let read = cx.background_spawn(async move {
             paths
                 .into_iter()
@@ -1527,8 +1550,13 @@ impl Composer {
         cx.spawn_in(window, async move |this, cx| {
             let files = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // An edit or recording begun while the files were read: Desktop
+                // stages them at once, so it never has both.
+                if this.editing.is_some() || this.recording.is_some() {
+                    return;
+                }
                 let unreadable = files.iter().filter(|f| f.is_none()).count();
-                let (mut too_big, mut too_long) = (0, 0);
+                let (mut added_any, mut too_big, mut too_long) = (false, 0, 0);
                 for (bytes, name, video) in files.into_iter().flatten() {
                     // A video that can't be read as one is judged as a file.
                     let added = match video {
@@ -1537,10 +1565,16 @@ impl Composer {
                         None => Added::TooBig,
                     };
                     match added {
-                        Added::Yes => {}
+                        Added::Yes => added_any = true,
                         Added::TooBig => too_big += 1,
                         Added::TooLong => too_long += 1,
                     }
+                }
+                // Desktop drops the preview before reading; here only once
+                // something was staged, so a drop that stages nothing leaves
+                // the card.
+                if added_any {
+                    this.drop_link_preview(cx);
                 }
                 let mut problems = Vec::new();
                 if too_big > 0 {
@@ -1608,7 +1642,13 @@ impl Composer {
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(image) => {
-                    handled |= self.add_image(image.bytes.clone(), None, cx);
+                    // As `add_paths`: a pasted photo takes the preview's place.
+                    if self.add_image(image.bytes.clone(), None, cx) {
+                        handled = true;
+                        if self.editing.is_none() {
+                            self.drop_link_preview(cx);
+                        }
+                    }
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
                     self.add_paths(paths.paths().to_vec(), window, cx);
@@ -1759,6 +1799,11 @@ impl Composer {
         }
         self.preview_task = None;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn staged_file_names(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.file_name.clone()).collect()
     }
 
     /// Desktop's ⌘⇧P: every staged photo and file goes.
@@ -2181,9 +2226,6 @@ impl Render for Composer {
                 } else {
                     this.submit(window, cx);
                 }
-            }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.add_paths(paths.paths().to_vec(), window, cx);
             }))
             // Steal navigation keys from the textarea while the popup is open.
             .when(typeahead_open, |d| {

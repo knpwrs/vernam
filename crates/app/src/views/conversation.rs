@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, Hsla,
+    Anchor, AnyElement, App, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Hsla,
     ListAlignment, ListOffset, ListScrollEvent, ListState, SharedString, Subscription, Window, deferred, div, img,
     anchored, list, px,
 };
@@ -5072,6 +5072,18 @@ impl Render for ConversationView {
             .flex_col()
             .bg(palette.background)
             .text_color(palette.text)
+            // Files dropped anywhere on the chat, header and timeline too,
+            // go to the composer, as Desktop's `ConversationView` takes
+            // drops on its whole panel. Only while the composer shows: a
+            // chat with a message request bar or no composer has nowhere to
+            // put them, and the drop is ignored without a word, as Desktop's
+            // `processAttachments` ignores one it can't take.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if this.composer_shown.get() {
+                    let paths = paths.paths().to_vec();
+                    this.composer.update(cx, |composer, cx| composer.add_paths(paths, window, cx));
+                }
+            }))
             .child(self.render_header(palette, cx))
             .children(self.render_spoofing_warning(palette, cx))
             .children(self.render_mini_player(palette, cx))
@@ -8980,6 +8992,45 @@ mod tests {
         assert_eq!(replying, Some(theirs.id));
         // Taken once.
         assert_eq!(state.update(&mut cx, |s, _| s.take_private_reply(&ConversationId(JORDAN.into()))), None);
+        backend.shutdown();
+    }
+
+    /// Desktop's `ConversationView` takes a file dropped anywhere on the
+    /// chat, not only on the composer: here, on the header.
+    #[gpui_kit::test]
+    fn a_file_dropped_on_the_header_is_attached(cx: &mut TestAppContext) {
+        let (backend, dir) = demo_backend(cx);
+        let mine = wait_for_messages(&backend, NOTE_TO_SELF, 1, |m| m.attachments.is_empty() && !m.body.is_empty());
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, b"dropped").unwrap();
+        let (mut cx, view) = open_view(cx, &backend, NOTE_TO_SELF);
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let staged = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.composer.read(cx).staged_file_names());
+        assert_eq!(staged(cx), Vec::<String>::new());
+
+        let drop = |cx: &mut VisualTestContext| {
+            let position = gpui_kit::point(px(450.), px(20.));
+            cx.simulate_event(gpui_kit::FileDropEvent::Entered { position, paths: ExternalPaths(vec![path.clone()].into()) });
+            cx.simulate_event(gpui_kit::FileDropEvent::Submit { position });
+            cx.simulate_event(gpui_kit::FileDropEvent::Ended);
+            cx.run_until_parked();
+        };
+        drop(cx);
+        assert_eq!(staged(cx), vec!["notes.txt".to_owned()]);
+
+        // Not while editing a message, as Desktop's `processAttachments`.
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.composer.update(cx, |c, cx| {
+                    c.remove_attachments(cx);
+                    c.start_edit(mine[0].clone(), window, cx);
+                })
+            })
+        });
+        assert!(view.read_with(cx, |v, cx| v.composer.read(cx).editing.is_some()), "editing");
+        drop(cx);
+        assert_eq!(staged(cx), Vec::<String>::new());
         backend.shutdown();
     }
 }
