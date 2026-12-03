@@ -1,6 +1,6 @@
 //! Preparing images to send: lossless optimization and metadata stripping.
-//! And keeping received photos smaller (`compact_received`): the same
-//! lossless optimization, with all their metadata kept.
+//! And keeping received photos smaller (`compact_received`, `compact_file`):
+//! the same lossless optimization, with all their metadata kept.
 //!
 //! - PNG: oxipng at its maximum preset (`-o max`), keeping only chunks that
 //!   affect how the image looks (colour profile, gamma, physical size).
@@ -389,6 +389,58 @@ pub fn compact_received(bytes: &[u8], content_type: &str, level: Optimization) -
         Err(reason) => {
             tracing::debug!(reason = %format!("{reason:#}"), "keeping a received image as it came");
             None
+        }
+    }
+}
+
+/// A smaller copy of a saved received image (`compact_received`), written
+/// beside it (`<path>.compacting-<n>`) and on disk before it's returned;
+/// `None` when it's left as it is. CPU-heavy and blocking.
+pub fn compact_file(path: &std::path::Path, content_type: &str, level: Optimization) -> std::io::Result<Option<Compacted>> {
+    use std::io::Write as _;
+    if level == Optimization::Off {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path)?;
+    let Some(smaller) = compact_received(&bytes, content_type, level) else { return Ok(None) };
+    // A name of its own: the same photo can be compacted twice at once
+    // (downloaded again while a compaction runs).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".compacting-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let compacted = Compacted { path: path.to_owned(), beside: beside.into(), from: bytes.len(), to: smaller.len(), done: false };
+    // Synced before it can replace the only copy: a power loss after the
+    // rename mustn't leave an empty photo.
+    let mut file = std::fs::File::create(&compacted.beside)?;
+    file.write_all(&smaller)?;
+    file.sync_all()?;
+    Ok(Some(compacted))
+}
+
+/// A smaller copy written beside the image it's of: `replace` puts it in
+/// the image's place; dropped, it's removed.
+pub struct Compacted {
+    path: std::path::PathBuf,
+    beside: std::path::PathBuf,
+    pub from: usize,
+    pub to: usize,
+    done: bool,
+}
+
+impl Compacted {
+    /// Renamed over the image, so a reader sees the old file or the new
+    /// one, never half of either.
+    pub fn replace(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.beside, &self.path)?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl Drop for Compacted {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.beside);
         }
     }
 }
@@ -972,6 +1024,41 @@ mod tests {
             assert_eq!(probe(&j), probe(&jpeg), "{level:?}");
             assert_eq!(count(&j, b"JFIF\0"), count(&jpeg, b"JFIF\0").max(1), "{level:?}");
         }
+    }
+
+    #[test]
+    fn a_saved_received_image_is_replaced_by_a_smaller_one_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1-2-0.png");
+        let png = encode_png(64, 48, Some("taken at 47.6N 122.3W"));
+        std::fs::write(&path, &png).unwrap();
+        // Not yet in its place: the image is as it was; dropped, it goes.
+        let compacted = compact_file(&path, "image/png", Optimization::Fast).unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        drop(compacted);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let compacted = compact_file(&path, "image/png", Optimization::Fast).unwrap().unwrap();
+        let (from, to) = (compacted.from, compacted.to);
+        compacted.replace().unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!((from, to), (png.len(), saved.len()));
+        assert!(saved.len() < png.len());
+        assert_eq!(decode_png(&saved), gradient(64, 48));
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["1-2-0.png"]);
+
+        // Already as small as it gets, the wrong kind, or optimization off:
+        // left as it is.
+        assert!(compact_file(&path, "image/png", Optimization::Fast).unwrap().is_none());
+        assert!(compact_file(&path, "image/jpeg", Optimization::Max).unwrap().is_none());
+        std::fs::write(&path, &png).unwrap();
+        assert!(compact_file(&path, "image/png", Optimization::Off).unwrap().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        // Gone meanwhile: an error, and nothing written.
+        std::fs::remove_file(&path).unwrap();
+        assert!(compact_file(&path, "image/png", Optimization::Fast).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     /// The markers between SOI and the first frame or table, as (code, data).

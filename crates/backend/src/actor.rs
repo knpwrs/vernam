@@ -4992,42 +4992,66 @@ impl Actor {
         media::Optimization::from_setting(value.as_deref())
     }
 
-    /// A downloaded attachment as it's kept: a photo made smaller without
-    /// changing a pixel or its metadata (`media::compact_received`, at the
-    /// level images are sent with), anything else as it came. Only photos
-    /// shown as photos (with dimensions, as Desktop gives visual
-    /// attachments): a file sent as a document is kept byte for byte, as
-    /// stickers are.
-    async fn compact_received(&self, bytes: Vec<u8>, content_type: &str, shown: bool) -> Vec<u8> {
-        let level = self.image_optimization().await;
-        // Only these are made smaller; anything else needn't wait its turn.
+    /// Makes a downloaded photo smaller on disk once it's saved and shown,
+    /// without changing a pixel or its metadata (`media::compact_file`, at
+    /// the level images are sent with). Done afterwards so the photo shows
+    /// as soon as it's here, rather than a second or more later. Only
+    /// JPEGs and PNGs shown as photos (with dimensions, as Desktop gives
+    /// visual attachments): a file sent as a document is kept byte for
+    /// byte, as stickers are. Ones waiting when the app quits stay as they
+    /// came.
+    ///
+    /// `wanted` tells whether the message still has the file at `path` and
+    /// it may be rewritten: not a view-once photo, whose file is removed
+    /// once it's viewed and which the rename would bring back. Asked again
+    /// just before the rename. The file isn't removed even when its message
+    /// went meanwhile: a deleted message's files stay, as forwards and
+    /// quotes of it may show the same file.
+    fn compact_later<F>(&self, path: std::path::PathBuf, content_type: &str, shown: bool, wanted: impl Fn(AppDb) -> F + 'static)
+    where
+        F: Future<Output = anyhow::Result<bool>>,
+    {
         let compactable = matches!(content_type, "image/jpeg" | "image/png");
-        if !shown || !compactable || level == media::Optimization::Off {
-            return bytes;
+        if !shown || !compactable {
+            return;
         }
-        // Two at a time across every account: each can hold a few hundred
-        // megabytes and a core for a second or more.
-        // The permit goes with the work: a blocking task runs on even when
-        // this future is dropped (the account removed, say).
-        static COMPACTING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
-            std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
-        let Ok(permit) = COMPACTING.clone().acquire_owned().await else { return bytes };
-        let (bytes, content_type) = (std::sync::Arc::new(bytes), content_type.to_owned());
-        let input = bytes.clone();
-        let smaller = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            media::compact_received(&input, &content_type, level)
-        })
-        .await
-        .ok()
-        .flatten();
-        match smaller {
-            Some(smaller) => {
-                debug!(from = bytes.len(), to = smaller.len(), "kept a received image smaller");
-                smaller
+        let (db, content_type) = (self.db.clone(), content_type.to_owned());
+        tokio::task::spawn_local(async move {
+            // Two at a time across every account: each can hold a few
+            // hundred megabytes and a core for a second or more. Waiting
+            // ones hold only a path: the file is read once it's their turn.
+            // The permit goes with the work: a blocking task runs on even
+            // when this one is dropped.
+            static COMPACTING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+                std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+            let Ok(permit) = COMPACTING.clone().acquire_owned().await else { return };
+            // Read now, not when it was queued: turned Off meanwhile, the
+            // rest stay as they came.
+            let level = media::Optimization::from_setting(db.setting(crate::SETTING_IMAGE_OPTIMIZATION).await.ok().flatten().as_deref());
+            if level == media::Optimization::Off || !matches!(wanted(db.clone()).await, Ok(true)) {
+                return;
             }
-            None => std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.to_vec()),
-        }
+            let compacted = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                media::compact_file(&path, &content_type, level)
+            })
+            .await;
+            let compacted = match compacted {
+                Ok(Ok(Some(compacted))) => compacted,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => return warn!(%error, "couldn't keep a received image smaller"),
+                Err(error) => return warn!(%error, "couldn't keep a received image smaller"),
+            };
+            // Dropped (the smaller copy removed) unless it's still wanted.
+            if !matches!(wanted(db.clone()).await, Ok(true)) {
+                return;
+            }
+            let (from, to) = (compacted.from, compacted.to);
+            if let Err(error) = compacted.replace() {
+                return warn!(%error, "couldn't keep a received image smaller");
+            }
+            debug!(from, to, "kept a received image smaller");
+        });
     }
 
     /// Whether an account setting is on (unset: Desktop's default).
@@ -5914,7 +5938,7 @@ impl Actor {
         let Some(message) = self.db.message(message_id).await.ok().flatten() else { return };
         // From transferred history: no stored message, but its locator.
         if let Some(meta) = message.attachments.get(index).filter(|a| a.remote.is_some()) {
-            if let Err(error) = self.download_remote(&manager, &message.conversation_id, message_id, index, meta).await {
+            if let Err(error) = self.download_remote(&manager, &message.conversation_id, message_id, message.sent_at, index, meta).await {
                 self.error("couldn't download the attachment", format!("{error:#}"));
                 // Desktop falls back to the backup thumbnail.
                 if let Err(error) = self.fetch_thumbnail(&manager, &message, index, meta).await {
@@ -6114,8 +6138,6 @@ impl Actor {
             Ok(bytes) => bytes,
             Err(error) => return self.error("failed to download attachment", error),
         };
-        let shown = !sticker && pointer.width.is_some_and(|w| w > 0) && pointer.height.is_some_and(|h| h > 0);
-        let bytes = self.compact_received(bytes, pointer.content_type.as_deref().unwrap_or_default(), shown).await;
         let ext = extension_for(pointer);
         let path = self
             .config
@@ -6127,9 +6149,15 @@ impl Actor {
         if let Err(error) = tokio::fs::write(&path, &bytes).await {
             return self.error("failed to save attachment", error);
         }
+        let file = path.clone();
         let path = path.to_string_lossy().into_owned();
         match self.db.set_downloaded_attachment_path(message_id, sent_at, index, &path).await {
-            Ok(true) => self.emit(Event::MessageChanged { conversation, message_id }),
+            Ok(true) => {
+                self.emit(Event::MessageChanged { conversation, message_id });
+                let shown = !sticker && pointer.width.is_some_and(|w| w > 0) && pointer.height.is_some_and(|h| h > 0);
+                let wanted = move |db: AppDb| saved_at(db, message_id, sent_at, index, path.clone());
+                self.compact_later(file, pointer.content_type.as_deref().unwrap_or_default(), shown, wanted);
+            }
             // Erased (a view-once message viewed elsewhere) or deleted
             // while it downloaded: the file isn't kept.
             Ok(false) => {
@@ -6262,6 +6290,7 @@ impl Actor {
         manager: &SignalManager,
         conversation: &ConversationId,
         message_id: i64,
+        sent_at: i64,
         index: usize,
         meta: &AttachmentMeta,
     ) -> anyhow::Result<()> {
@@ -6270,8 +6299,6 @@ impl Actor {
             anyhow::bail!("it's over Signal's receive limit");
         }
         let bytes = self.remote_bytes(manager, remote, meta.size).await?;
-        let shown = !meta.sticker && meta.width.is_some_and(|w| w > 0) && meta.height.is_some_and(|h| h > 0);
-        let bytes = self.compact_received(bytes, &meta.content_type, shown).await;
         let pointer = AttachmentPointer {
             content_type: Some(meta.content_type.clone()),
             file_name: meta.file_name.clone(),
@@ -6283,12 +6310,16 @@ impl Actor {
             .join("attachments")
             .join(format!("{message_id}-{index}.{}", extension_for(&pointer)));
         tokio::fs::write(&path, &bytes).await?;
-        if !self.db.set_attachment_path(message_id, index, &path.to_string_lossy()).await? {
+        let saved = path.to_string_lossy().into_owned();
+        if !self.db.set_attachment_path(message_id, index, &saved).await? {
             // Erased or deleted while it downloaded.
             let _ = tokio::fs::remove_file(&path).await;
             return Ok(());
         }
         self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id });
+        let shown = !meta.sticker && meta.width.is_some_and(|w| w > 0) && meta.height.is_some_and(|h| h > 0);
+        let wanted = move |db: AppDb| saved_at(db, message_id, sent_at, index, saved.clone());
+        self.compact_later(path, &meta.content_type, shown, wanted);
         Ok(())
     }
 
@@ -6356,7 +6387,7 @@ impl Actor {
             let Some(meta) = message.attachments.get(index).filter(|a| a.local_path.is_none()) else { continue };
             let conversation = &message.conversation_id;
             if downloads_whole(meta) {
-                match self.download_remote(&manager, conversation, message_id, index, meta).await {
+                match self.download_remote(&manager, conversation, message_id, message.sent_at, index, meta).await {
                     Ok(()) => {
                         whole += 1;
                         continue;
@@ -6493,4 +6524,12 @@ impl Every {
         self.last = Some(now);
         true
     }
+}
+
+/// Whether a downloaded file may be made smaller in place: its message
+/// (the row with this time, not another that took a deleted one's id)
+/// still has it at `path`, and isn't view-once.
+async fn saved_at(db: AppDb, message_id: i64, sent_at: i64, index: usize, path: String) -> anyhow::Result<bool> {
+    let message = db.message(message_id).await?.filter(|m| m.sent_at == sent_at && m.view_once.is_none());
+    Ok(message.is_some_and(|m| m.attachments.get(index).is_some_and(|a| a.local_path.as_deref() == Some(path.as_str()))))
 }
