@@ -234,6 +234,12 @@ pub struct StoryCreator {
     /// so far, while it's open.
     pub(crate) choosing_groups: Option<BTreeSet<ConversationId>>,
     focus: FocusHandle,
+    /// The photo being made a story (the shared cache scales down to small
+    /// pictures), freed with the creator. Scaled to 1600 pixels on its
+    /// shorter side: the editor is as tall as the window and 9:16, so on a
+    /// Retina display a photo's shorter side is drawn at most about 1600
+    /// pixels.
+    images: Entity<crate::image_cache::LruImageCache>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -320,6 +326,7 @@ impl StoryCreator {
             targets: BTreeSet::new(),
             choosing_groups: None,
             focus: cx.focus_handle(),
+            images: crate::image_cache::LruImageCache::covering(1600, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -477,7 +484,7 @@ impl StoryCreator {
             Draft::Media { content_type, path, .. } => {
                 let frame = div().w(width).h(height).flex().items_center().justify_center().bg(gpui_kit::rgb(0x000000));
                 if content_type.starts_with("image/") {
-                    frame.child(crate::image_cache::shared(img(path.clone()).size_full().object_fit(ObjectFit::Contain)).size_full()).into_any_element()
+                    frame.child(img(path.clone()).image_cache(&self.images).size_full().object_fit(ObjectFit::Contain)).into_any_element()
                 } else {
                     frame.text_color(white).child("Video").into_any_element()
                 }

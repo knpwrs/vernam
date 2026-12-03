@@ -417,8 +417,8 @@ impl ImageCache for LruImageCache {
 }
 
 /// Draws `image` (sized to fill it) through the app's shared cache: style
-/// the returned element as the image would be. For every image outside a
-/// view's own cache.
+/// the returned element as the image would be. For every small image
+/// outside a view's own cache: it's scaled down to `SHARED_SIDE` pixels.
 ///
 /// Wrapping each image, not whole windows or views: gpui paints dialogs
 /// and floating elements (`deferred`) after everything else, outside every
@@ -430,13 +430,21 @@ pub fn shared(image: impl IntoElement) -> ImageCacheElement {
     gpui_kit::image_cache(SharedCache).child(image)
 }
 
+/// The shorter side, in device pixels, the shared cache scales images down
+/// to: what it draws is small (avatars, badges, thumbnails, stickers), at
+/// most 160 points, which is 960 pixels on a Retina display at the
+/// largest zoom (3x). A 12-megapixel story photo in a thumbnail takes
+/// 5.6 MB, not 48. A picture drawn bigger needs a cache of its own, as the
+/// story creator's photo has.
+const SHARED_SIDE: u32 = 1024;
+
 /// Provides the app's shared cache, made the first time it's asked for.
 struct SharedCache;
 
 impl ImageCacheProvider for SharedCache {
     fn provide(&mut self, _: &mut Window, cx: &mut App) -> AnyImageCache {
         if !cx.has_global::<AppImages>() {
-            let cache = LruImageCache::new(cx);
+            let cache = LruImageCache::covering(SHARED_SIDE, cx);
             cx.set_global(AppImages(cache));
         }
         cx.global::<AppImages>().0.clone().into()
@@ -685,6 +693,25 @@ mod tests {
             let image = cx.read(|cx| LruImageCache::app_cache(cx).unwrap().read(cx).image(path)).unwrap();
             redraw_until(cx, window.into(), "the image's texture", |cx| window.update(cx, |_, window, _| window.has_image_atlas_entry(&image)).unwrap());
         }
+    }
+
+    #[gpui_kit::test]
+    fn shared_images_are_scaled_down_to_small_pictures(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        image::RgbaImage::from_pixel(SHARED_SIDE * 2, SHARED_SIDE * 3, image::Rgba([10, 20, 30, 255])).save(&path).unwrap();
+        struct Shared(std::path::PathBuf);
+        impl Render for Shared {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(shared(img(self.0.clone())).size(px(10.)))
+            }
+        }
+        let window = cx.add_window(|_, _| Shared(path.clone()));
+        let image = |cx: &mut TestAppContext| cx.read(|cx| LruImageCache::app_cache(cx).and_then(|cache| cache.read(cx).image(&path)));
+        redraw_until(cx, window.into(), "the photo", |cx| image(cx).is_some());
+        let size = image(cx).unwrap().size(0);
+        assert_eq!((size.width.0, size.height.0), (SHARED_SIDE as i32, SHARED_SIDE as i32 * 3 / 2));
     }
 
     #[gpui_kit::test]
