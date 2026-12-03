@@ -2726,8 +2726,16 @@ impl AppState {
             None => {}
         }
         self.loops.start(key.clone(), now);
-        for image in self.loops.trim(now) {
-            cx.drop_image(image, None);
+        // This runs while a window draws, and gpui leaves the window being
+        // drawn out of `drop_image(_, None)`: dropped now, the frames would
+        // stay in that window's atlas. Once the draw is done, they're found.
+        let evicted = self.loops.trim(now);
+        if !evicted.is_empty() {
+            cx.defer(move |cx| {
+                for image in evicted {
+                    cx.drop_image(image, None);
+                }
+            });
         }
         let path = key.0.clone();
         let decode = cx.background_spawn(async move { crate::video::decode_loop(&path, max_width) });
