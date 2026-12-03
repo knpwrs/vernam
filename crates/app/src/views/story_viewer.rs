@@ -104,6 +104,8 @@ pub struct StoryViewer {
     /// Our story's views and replies, open at this tab (the story waits).
     pub(crate) views_open: Option<ViewsTab>,
     focus: FocusHandle,
+    /// Photos decoded for the stories shown; freed with the viewer.
+    image_cache: Entity<crate::image_cache::LruImageCache>,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -177,6 +179,7 @@ impl StoryViewer {
             placeholder_shown: "Reply".into(),
             views_open: None,
             focus: cx.focus_handle(),
+            image_cache: crate::image_cache::LruImageCache::new(cx),
             _tick: tick,
             _subscriptions: subscriptions,
         };
@@ -425,7 +428,11 @@ impl StoryViewer {
                         .clone()
                         .map(|frame| img(frame).size_full().object_fit(ObjectFit::Contain).into_any_element()),
                     (Some(path), _) if attachment.content_type.starts_with("image/") => Some(
-                        img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                        div()
+                            .size_full()
+                            .image_cache(self.image_cache.clone())
+                            .child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Contain))
+                            .into_any_element(),
                     ),
                     _ => None,
                 };

@@ -86,6 +86,9 @@ fn items(messages: &[Message], tab: Tab) -> Vec<Item> {
 
 pub fn open(state: Entity<AppState>, conversation: ConversationId, window: &mut Window, cx: &mut App) {
     let model = cx.new(|_| AllMedia { messages: Vec::new(), tab: Tab::Media });
+    // Tiles are 128pt, 256 pixels on a Retina screen: no need to keep
+    // each photo decoded at full size. Freed with the dialog.
+    let images = crate::image_cache::LruImageCache::covering(256, cx);
     let backend = state.read(cx).backend.clone();
     let db = backend.db().clone();
     let query = backend.spawn(async move { db.media_messages(&conversation, LIMIT).await });
@@ -114,7 +117,7 @@ pub fn open(state: Entity<AppState>, conversation: ConversationId, window: &mut 
                 })
         };
         let body = match tab {
-            Tab::Media => media_grid(&items(&messages, Tab::Media), &state, palette),
+            Tab::Media => div().image_cache(images.clone()).child(media_grid(&items(&messages, Tab::Media), &state, palette)).into_any_element(),
             Tab::Audio => audio_list(&items(&messages, Tab::Audio), &state, palette),
             Tab::Files => files(&items(&messages, Tab::Files), &state, palette),
             Tab::Links => links(&messages, palette),

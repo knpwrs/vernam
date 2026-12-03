@@ -1187,9 +1187,10 @@ impl Render for Sidebar {
                             .border_color(palette.panel_border)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Expand)))
                             .child(
-                                gpui_kit::img(std::path::PathBuf::from(&megaphone.image_path))
-                                    .size(px(48.))
-                                    .object_fit(gpui_kit::ObjectFit::Cover),
+                                crate::image_cache::shared(
+                                    gpui_kit::img(std::path::PathBuf::from(&megaphone.image_path)).size_full().object_fit(gpui_kit::ObjectFit::Cover),
+                                )
+                                .size(px(48.)),
                             ),
                     )
                 } else {
@@ -1269,10 +1270,9 @@ fn render_megaphone(
                 .items_start()
                 .gap_3()
                 .child(
-                    gpui_kit::img(std::path::PathBuf::from(&megaphone.image_path))
+                    crate::image_cache::shared(gpui_kit::img(std::path::PathBuf::from(&megaphone.image_path)).size_full().object_fit(gpui_kit::ObjectFit::Cover))
                         .flex_none()
-                        .size(px(56.))
-                        .object_fit(gpui_kit::ObjectFit::Cover),
+                        .size(px(56.)),
                 )
                 .child(
                     div()

@@ -45,7 +45,7 @@ const REMOVE_WARNING: &str = "This will remove the sticker pack. You can't add i
 
 fn cover(pack: &StickerPackSummary, size: f32, palette: Palette) -> AnyElement {
     match &pack.cover {
-        Some(path) => img(path.clone()).size(px(size)).flex_none().object_fit(gpui_kit::ObjectFit::Contain).into_any_element(),
+        Some(path) => crate::image_cache::shared(img(path.clone()).size_full().object_fit(gpui_kit::ObjectFit::Contain)).size(px(size)).flex_none().into_any_element(),
         None => div().size(px(size)).flex_none().rounded_md().bg(palette.row_hover).into_any_element(),
     }
 }
@@ -310,7 +310,11 @@ fn preview_sticker(
     palette: Palette,
     cx: &App,
 ) -> AnyElement {
-    let image = |size: f32| img(sticker.path.clone()).size(px(size)).object_fit(gpui_kit::ObjectFit::Contain);
+    // Through the shared cache: its preview floats (`deferred`), outside every
+    // other.
+    let image = |size: f32| {
+        crate::image_cache::shared(img(sticker.path.clone()).size_full().object_fit(gpui_kit::ObjectFit::Contain)).size(px(size))
+    };
     let app = state.read(cx);
     if !app.remote_config().sticker_favorites() {
         return image(72.).into_any_element();

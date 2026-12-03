@@ -309,7 +309,7 @@ pub fn render_gift_badge(
     let dark = gpui_kit::component::ActiveTheme::theme(cx).is_dark();
     let image = badge.as_ref().and_then(|b| s.badges.image(b, 64., dark));
     let badge_element = match image {
-        Some(path) => img(path).size(px(64.)).flex_none().into_any_element(),
+        Some(path) => crate::image_cache::shared(img(path).size_full()).size(px(64.)).flex_none().into_any_element(),
         // Desktop's `donation--missing` placeholder.
         None => div().size(px(64.)).flex_none().rounded_full().border_2().border_color(secondary).into_any_element(),
     };
@@ -371,7 +371,7 @@ pub fn open_outgoing(state: Entity<AppState>, badge_id: Option<String>, recipien
                     "You've made a donation to Signal on behalf of {recipient}. They'll be given the option to show their support on their profile."
                 )))
                 .child(match image {
-                    Some(path) => img(path).size(px(140.)).into_any_element(),
+                    Some(path) => crate::image_cache::shared(img(path).size_full()).size(px(140.)).into_any_element(),
                     None => div().size(px(140.)).rounded_full().bg(Palette::get(cx).row_hover).into_any_element(),
                 })
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Donation")),

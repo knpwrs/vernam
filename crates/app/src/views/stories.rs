@@ -146,7 +146,7 @@ pub fn thumbnail(story: &Story, palette: Palette) -> AnyElement {
         StoryContent::Text(text) => frame.child(render_text_story(text, px(THUMB_HEIGHT))).into_any_element(),
         StoryContent::Media { attachment, .. } => match &attachment.local_path {
             Some(path) if attachment.content_type.starts_with("image/") => frame
-                .child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Cover))
+                .child(crate::image_cache::shared(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::Cover)).size_full())
                 .into_any_element(),
             _ => frame.bg(palette.row_hover).into_any_element(),
         },

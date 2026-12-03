@@ -1997,7 +1997,7 @@ impl Composer {
                     }),
             )
             .when_some(thumbnail, |d, path| {
-                d.child(img(PathBuf::from(path)).flex_none().size(px(40.)).aspect_square().rounded_md().object_fit(ObjectFit::Cover))
+                d.child(crate::image_cache::shared(img(PathBuf::from(path)).size_full().rounded_md().object_fit(ObjectFit::Cover)).flex_none().size(px(40.)))
             })
             .when(audio, |d| {
                 d.child(

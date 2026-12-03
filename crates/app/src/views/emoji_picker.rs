@@ -533,7 +533,8 @@ impl EmojiPicker {
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(PickerEvent::Sticker(pack.clone(), sticker.clone()))
                                 }))
-                                .child(img(path).size_full().object_fit(ObjectFit::Contain));
+                                // Through the shared cache: the picker floats (`deferred`), outside every other.
+                                .child(crate::image_cache::shared(img(path).size_full().object_fit(ObjectFit::Contain)).size_full());
                             match menu {
                                 Some(menu) => cell.context_menu(menu).into_any_element(),
                                 None => cell.into_any_element(),

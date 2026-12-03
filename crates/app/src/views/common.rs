@@ -75,7 +75,8 @@ pub fn with_badge(avatar: AnyElement, size: f32, badge: Option<std::path::PathBu
         .flex_none()
         .size(px(size))
         .child(avatar)
-        .child(img(badge).absolute().bottom(px(bottom)).right(px(right)).size(px(badge_size)))
+        // Through the shared cache, also where it floats (`deferred`).
+        .child(crate::image_cache::shared(img(badge).size_full()).absolute().bottom(px(bottom)).right(px(right)).size(px(badge_size)))
         .into_any_element()
 }
 
@@ -215,16 +216,21 @@ fn avatar_photo(path: std::path::PathBuf, size: Pixels, placeholder: impl Fn() -
     let placeholder = std::rc::Rc::new(placeholder);
     let loading = placeholder.clone();
     let id = SharedString::from(format!("avatar-{}", path.display()));
-    img(path)
-        .id(id)
-        .debug_selector(|| "avatar-photo".into())
-        .flex_none()
-        .size(size)
-        .rounded_full()
-        .object_fit(ObjectFit::Cover)
-        .with_loading(move || loading())
-        .with_fallback(move || div().debug_selector(|| "avatar-fallback".into()).child(placeholder()).into_any_element())
-        .into_any_element()
+    // Through the shared cache, also where it floats (`deferred`: mention
+    // suggestions, reaction lists) and in dialogs, which no other reaches.
+    crate::image_cache::shared(
+        img(path)
+            .id(id)
+            .debug_selector(|| "avatar-photo".into())
+            .size_full()
+            .rounded_full()
+            .object_fit(ObjectFit::Cover)
+            .with_loading(move || loading())
+            .with_fallback(move || div().debug_selector(|| "avatar-fallback".into()).child(placeholder()).into_any_element()),
+    )
+    .flex_none()
+    .size(size)
+    .into_any_element()
 }
 
 /// A group's avatar from its photo, if any: the group icon without one,
@@ -537,8 +543,7 @@ mod tests {
 
     /// The placeholder's bounds once `photo` has been loaded (or not).
     fn placeholder(cx: &mut gpui_kit::TestAppContext, photo: std::path::PathBuf, group: bool) -> Option<gpui_kit::Bounds<Pixels>> {
-        let source = gpui_kit::Resource::Path(photo.clone().into());
-        let (_, vcx) = cx.add_window_view(|_, _| Avatar { photo, group, cache: None });
+        let (_, vcx) = cx.add_window_view(|_, _| Avatar { photo: photo.clone(), group, cache: None });
         vcx.run_until_parked();
         // The load ends after the first frame; the next draws the outcome.
         vcx.update(|window, _| window.refresh());
@@ -546,10 +551,12 @@ mod tests {
         // The photo's element is there either way, holding the placeholder
         // when it doesn't load.
         assert!(vcx.debug_bounds("avatar-photo").is_some());
-        // And its load has ended, so a placeholder missing isn't one yet
-        // to come.
-        let loaded = vcx.update(|window, cx| window.get_asset::<gpui_kit::ImgResourceLoader>(&source, cx));
-        assert!(loaded.is_some(), "still loading");
+        // And its load has ended (in the shared cache, which avatars are
+        // drawn through), so a placeholder missing isn't one yet to come.
+        let loaded = vcx.update(|_, cx| {
+            crate::image_cache::LruImageCache::app_cache(cx).is_some_and(|cache| cache.read(cx).has_finished(&photo))
+        });
+        assert!(loaded, "still loading");
         vcx.debug_bounds("avatar-fallback")
     }
 
@@ -565,7 +572,8 @@ mod tests {
         }
     }
 
-    /// The same through the timeline's own image cache.
+    /// The same inside the timeline's own image cache (which avatars skip
+    /// for the app's shared one).
     #[gpui_kit::test]
     fn a_sender_photo_that_wont_load_shows_the_placeholder(cx: &mut gpui_kit::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

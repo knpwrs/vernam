@@ -48,6 +48,9 @@ pub struct ImageViewer {
     /// `None`: fit the window. Otherwise a scale up to 1 (100%).
     zoom: Option<f32>,
     focus: FocusHandle,
+    /// The photo shown, freed with the viewer (each step to another photo
+    /// opens a new viewer).
+    image_cache: Entity<crate::image_cache::LruImageCache>,
 }
 
 impl EventEmitter<ViewerEvent> for ImageViewer {}
@@ -74,7 +77,7 @@ impl ImageViewer {
                 });
             });
         }
-        Self { image, state, zoom: None, focus: cx.focus_handle() }
+        Self { image, state, zoom: None, focus: cx.focus_handle(), image_cache: crate::image_cache::LruImageCache::new(cx) }
     }
 
     /// Desktop's previous and next (not while zoomed in).
@@ -397,7 +400,7 @@ impl gpui_kit::Render for ImageViewer {
                                         cx.stop_propagation();
                                         this.toggle_zoom(cx);
                                     }))
-                                    .child(img(self.image.path.clone()).size_full().object_fit(ObjectFit::Contain))
+                                    .child(img(self.image.path.clone()).image_cache(&self.image_cache).size_full().object_fit(ObjectFit::Contain))
                                     .map(|d| {
                                         // Desktop offers no copy of a view-once photo.
                                         if self.image.view_once {

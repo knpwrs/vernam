@@ -439,7 +439,7 @@ pub fn open_badges(state: Entity<AppState>, service_id: String, name: String, fi
                 .flex_col()
                 .items_center()
                 .gap_3()
-                .when_some(image, |d, image| d.child(gpui_kit::img(image).size(px(160.))))
+                .when_some(image, |d, image| d.child(crate::image_cache::shared(gpui_kit::img(image).size_full()).size(px(160.))))
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if donor {
                     format!("{name} supports Signal")
                 } else {

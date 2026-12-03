@@ -477,7 +477,7 @@ impl StoryCreator {
             Draft::Media { content_type, path, .. } => {
                 let frame = div().w(width).h(height).flex().items_center().justify_center().bg(gpui_kit::rgb(0x000000));
                 if content_type.starts_with("image/") {
-                    frame.child(img(path.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+                    frame.child(crate::image_cache::shared(img(path.clone()).size_full().object_fit(ObjectFit::Contain)).size_full()).into_any_element()
                 } else {
                     frame.text_color(white).child("Video").into_any_element()
                 }

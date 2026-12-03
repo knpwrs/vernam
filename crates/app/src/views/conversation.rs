@@ -404,7 +404,9 @@ impl ConversationView {
             read_once_shown: false,
             scrollbar,
             window_active: window.is_window_active(),
-            image_cache: LruImageCache::new(cx),
+            // Photos are drawn 450pt at most on their shorter side (`media_size`),
+            // 900 pixels on a Retina screen.
+            image_cache: LruImageCache::covering(900, cx),
             has_newer: false,
             reloading: None,
             changed_while_loading: Vec::new(),
