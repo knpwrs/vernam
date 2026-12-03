@@ -74,6 +74,8 @@ regex = "1"
 flate2 = "1"
 # Lossless optimization of images we send.
 oxipng = { version = "10", default-features = false, features = ["parallel"] }
+# The pool received PNGs are optimized on (oxipng's own dependency).
+rayon = "1"
 # `unwinding` turns libjpeg errors into catchable panics instead of aborts.
 mozjpeg-sys = { version = "2", default-features = false, features = ["unwinding"] }
 imagesize = "0.15"

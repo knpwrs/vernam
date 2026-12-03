@@ -1,4 +1,6 @@
 //! Preparing images to send: lossless optimization and metadata stripping.
+//! And keeping received photos smaller (`compact_received`): the same
+//! lossless optimization, with all their metadata kept.
 //!
 //! - PNG: oxipng at its maximum preset (`-o max`), keeping only chunks that
 //!   affect how the image looks (colour profile, gamma, physical size).
@@ -197,8 +199,10 @@ fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
     None
 }
 
-/// How hard to work on images before sending. Every level is lossless and
-/// removes metadata; only the time spent shrinking the file differs.
+/// How hard to work on images sent, and on photos received. Every level is
+/// lossless; only the time spent shrinking the file differs. Sending
+/// removes metadata at every level, even `Off`; received photos keep theirs
+/// and are left as they came at `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Optimization {
     /// oxipng `-o max`; mozjpeg with searched progressive scans.
@@ -283,25 +287,202 @@ fn strip_webp_metadata(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn optimize_png(bytes: &[u8], level: Optimization) -> anyhow::Result<Vec<u8>> {
-    let mut options = match level {
+fn png_options(level: Optimization) -> oxipng::Options {
+    match level {
         Optimization::Max => oxipng::Options::max_compression(),
         Optimization::Fast => oxipng::Options::from_preset(2),
         Optimization::Off => oxipng::Options::from_preset(0),
-    };
+    }
+}
+
+fn optimize_png(bytes: &[u8], level: Optimization) -> anyhow::Result<Vec<u8>> {
+    let mut options = png_options(level);
     options.strip = oxipng::StripChunks::Safe;
     // Keep the result even when it isn't smaller, so metadata is always gone.
     options.force = true;
     oxipng::optimize_from_memory(bytes, &options).map_err(|e| anyhow!("optimizing PNG: {e}"))
 }
 
+/// After this long oxipng starts no new trials on a received PNG and keeps
+/// the best so far (decoding and the final pass still run past it).
+const RECEIVED_PNG_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The most pixels a received photo may have to be made smaller: 50
+/// megapixels. A few kilobytes of header can claim a 65,500-pixel square,
+/// which libjpeg and oxipng would allocate in full.
+const MAX_RECEIVED_PIXELS: u64 = 50_000_000;
+
+/// The most samples (pixels times components) a received JPEG may have.
+/// libjpeg keeps 2 bytes of coefficients a sample, for every component of
+/// up to 10, so this caps them at 300 MB: a 50-megapixel color photo, or a
+/// 37-megapixel CMYK one.
+const MAX_RECEIVED_JPEG_SAMPLES: u64 = 3 * MAX_RECEIVED_PIXELS;
+
+/// How long decoding a received JPEG may take; a small file of empty
+/// refinement scans can make each of its 500 a pass over every block.
+const RECEIVED_JPEG_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most bytes oxipng may inflate a received PNG to; a small file can
+/// inflate to gigabytes. 64 MB holds a 16-megapixel RGBA image. Each of
+/// oxipng's trials copies it, so received PNGs run on `received_png_pool`.
+const MAX_RECEIVED_PNG_DATA: usize = 64 << 20;
+
+/// Two threads for received PNGs, so at most two of oxipng's trials (each
+/// with its own copy of the image) run at once, rather than one a core.
+/// oxipng runs its trials with `rayon::spawn`, and a pool without a panic
+/// handler aborts the app when one panics: here a panic is counted and the
+/// PNG kept as it came.
+fn received_png_pool() -> Option<&'static PngPool> {
+    static POOL: std::sync::OnceLock<Option<PngPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(PngPool::new).as_ref()
+}
+
+struct PngPool {
+    pool: rayon::ThreadPool,
+    /// Panics in its jobs so far.
+    panics: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl PngPool {
+    fn new() -> Option<Self> {
+        let panics = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = panics.clone();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .thread_name(|i| format!("received-png-{i}"))
+            .panic_handler(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .build()
+            .ok()?;
+        Some(Self { pool, panics })
+    }
+
+    /// `work` on the pool; `None` if any job panicked meanwhile (this
+    /// one's, or another PNG's at the same time): a trial's result may be
+    /// missing, so none is trusted.
+    fn run<T: Send>(&self, work: impl FnOnce() -> T + Send) -> Option<T> {
+        let before = self.panics.load(std::sync::atomic::Ordering::SeqCst);
+        let result = self.pool.install(work);
+        (self.panics.load(std::sync::atomic::Ordering::SeqCst) == before).then_some(result)
+    }
+}
+
+/// The most scans a received JPEG may have: each is a pass over the whole
+/// image, and real ones have about ten (libjpeg-turbo suggests limiting to
+/// 500 for untrusted files).
+const MAX_RECEIVED_SCANS: i32 = 500;
+
+/// A received image made smaller to keep on disk, the pixels and every
+/// piece of metadata unchanged (unlike `prepare`, which removes metadata
+/// before sending). `None` when there's nothing to gain: `Off`, not a PNG
+/// or JPEG (by its stored content type, which the bytes must match), an
+/// unreadable, damaged or oversized file, anything after the image's end
+/// (an Ultra HDR gain map, a motion photo's video), or no saving.
+/// CPU-heavy, as `prepare` is.
+///
+/// Desktop keeps received files byte for byte; this app shrinks them, as
+/// it does images it sends, to save disk.
+pub fn compact_received(bytes: &[u8], content_type: &str, level: Optimization) -> Option<Vec<u8>> {
+    match compact(bytes, content_type, level) {
+        Ok(smaller) => Some(smaller),
+        Err(reason) => {
+            tracing::debug!(reason = %format!("{reason:#}"), "keeping a received image as it came");
+            None
+        }
+    }
+}
+
+fn compact(bytes: &[u8], content_type: &str, level: Optimization) -> anyhow::Result<Vec<u8>> {
+    if level == Optimization::Off {
+        bail!("optimization is off");
+    }
+    let kind = ImageKind::sniff(bytes)
+        .filter(|kind| kind.content_type() == content_type)
+        .with_context(|| format!("not a PNG or JPEG stored as {content_type}"))?;
+    let size = imagesize::blob_size(bytes).map_err(|e| anyhow!("can't read its size: {e}"))?;
+    if (size.width as u64).saturating_mul(size.height as u64) > MAX_RECEIVED_PIXELS {
+        bail!("{} x {} pixels is over the limit", size.width, size.height);
+    }
+    let smaller = match kind {
+        ImageKind::Png => {
+            let chunks = png_chunks(bytes).context("a damaged PNG, or one with more after its end")?;
+            // An animated PNG's frames have sizes of their own, which oxipng
+            // allocates without checking; a few hundred bytes can claim
+            // petabytes, and a failed allocation aborts the app.
+            if chunks.iter().any(|c| matches!(c, b"acTL" | b"fcTL" | b"fdAT")) {
+                bail!("an animated PNG");
+            }
+            // Content Credentials (C2PA), which oxipng drops.
+            if chunks.iter().any(|c| c == b"caBX") {
+                bail!("a PNG with Content Credentials");
+            }
+            let mut options = png_options(level);
+            options.strip = oxipng::StripChunks::None;
+            options.timeout = Some(RECEIVED_PNG_TIME);
+            options.max_decompressed_size = Some(MAX_RECEIVED_PNG_DATA);
+            // Interlaced or not, as it was.
+            options.interlace = None;
+            // oxipng drops these when it changes the bit depth or color
+            // type, so it mustn't.
+            if chunks.iter().any(|c| matches!(c, b"bKGD" | b"sBIT" | b"hIST")) {
+                options.bit_depth_reduction = false;
+                options.color_type_reduction = false;
+                options.palette_reduction = false;
+                options.grayscale_reduction = false;
+            }
+            let pool = received_png_pool().context("no thread pool for PNGs")?;
+            pool.run(|| oxipng::optimize_from_memory(bytes, &options))
+                .context("optimizing PNG panicked")?
+                .map_err(|e| anyhow!("optimizing PNG: {e}"))?
+        }
+        ImageKind::Jpeg => run_transcode(bytes, level, Markers::All)?.0,
+        ImageKind::Gif | ImageKind::Webp => bail!("not a PNG or JPEG"),
+    };
+    if smaller.len() >= bytes.len() {
+        bail!("no smaller");
+    }
+    Ok(smaller)
+}
+
+/// A PNG's chunk types in order, or `None` if it doesn't parse or doesn't
+/// end with its IEND chunk (anything after it would be lost).
+fn png_chunks(bytes: &[u8]) -> Option<Vec<[u8; 4]>> {
+    let mut rest = bytes.get(8..)?;
+    let mut chunks = Vec::new();
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let kind: [u8; 4] = rest.get(4..8)?.try_into().ok()?;
+        rest = rest.get(12usize.checked_add(length)?..)?;
+        chunks.push(kind);
+        if &kind == b"IEND" {
+            return rest.is_empty().then_some(chunks);
+        }
+    }
+    None
+}
+
 /// Returns the transcoded JPEG and the source's EXIF orientation.
 fn optimize_jpeg(bytes: &[u8], level: Optimization) -> anyhow::Result<(Vec<u8>, Option<u16>)> {
+    run_transcode(bytes, level, Markers::Sending)
+}
+
+/// Which of the source's markers a transcode writes.
+#[derive(Clone, Copy, PartialEq)]
+enum Markers {
+    /// The ICC profile, and an EXIF block with only the orientation.
+    Sending,
+    /// Every APPn and comment marker, as they were.
+    All,
+}
+
+fn run_transcode(bytes: &[u8], level: Optimization, markers: Markers) -> anyhow::Result<(Vec<u8>, Option<u16>)> {
     // libjpeg reports errors through `error_exit`, which must not return; it
     // panics instead and the panic is caught here (mozjpeg-sys is built with
     // unwinding support for exactly this).
-    match std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { transcode_jpeg(bytes, level) })) {
-        Ok(result) => Ok(result),
+    match std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { transcode_jpeg(bytes, level, markers) })) {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(reason)) => bail!("{reason}"),
         Err(panic) => {
             let message = panic
                 .downcast_ref::<String>()
@@ -332,8 +513,31 @@ unsafe extern "C-unwind" fn jpeg_error_exit(cinfo: &mut mozjpeg_sys::jpeg_common
 
 unsafe extern "C-unwind" fn jpeg_quiet(_: &mut mozjpeg_sys::jpeg_common_struct) {}
 
+/// Stops decoding a received JPEG with too many scans (`MAX_RECEIVED_SCANS`)
+/// or past its deadline (an `Instant` in `client_data`).
+/// Takes a pointer, not mozjpeg-sys's `&mut jpeg_common_struct`, since it
+/// reads the whole decompressor that the common fields start.
+unsafe extern "C-unwind" fn jpeg_count_scans(cinfo: *mut mozjpeg_sys::jpeg_common_struct) {
+    if unsafe { (*cinfo).is_decompressor } == 0 {
+        return;
+    }
+    let scans = unsafe { (*cinfo.cast::<mozjpeg_sys::jpeg_decompress_struct>()).input_scan_number };
+    if scans > MAX_RECEIVED_SCANS {
+        std::panic::panic_any(format!("more than {MAX_RECEIVED_SCANS} scans"));
+    }
+    let deadline = unsafe { (*cinfo).client_data.cast::<std::time::Instant>() };
+    if !deadline.is_null() && std::time::Instant::now() > unsafe { *deadline } {
+        std::panic::panic_any("took too long to decode".to_owned());
+    }
+}
+
+const APP0: i32 = 0xE0;
 const APP1: i32 = 0xE1;
 const APP2: i32 = 0xE2;
+const APP11: i32 = 0xEB;
+const APP14: i32 = 0xEE;
+const APP15: i32 = 0xEF;
+const COM: i32 = 0xFE;
 const ICC_SIGNATURE: &[u8] = b"ICC_PROFILE\0";
 const EXIF_SIGNATURE: &[u8] = b"Exif\0\0";
 
@@ -386,15 +590,65 @@ impl Drop for JpegSession {
     }
 }
 
-unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization) -> (Vec<u8>, Option<u16>) {
+/// `Err` for a received JPEG that's kept as it came (`Markers::All`);
+/// libjpeg's own errors panic (see `run_transcode`).
+unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization, markers: Markers) -> Result<(Vec<u8>, Option<u16>), String> {
     use mozjpeg_sys::*;
     unsafe {
+        // Declared first so it outlives the session that points at it.
+        let mut progress = Box::new(jpeg_progress_mgr {
+            progress_monitor: Some(std::mem::transmute::<
+                unsafe extern "C-unwind" fn(*mut jpeg_common_struct),
+                unsafe extern "C-unwind" fn(&mut jpeg_common_struct),
+            >(jpeg_count_scans)),
+            pass_counter: 0,
+            pass_limit: 0,
+            completed_passes: 0,
+            total_passes: 0,
+        });
+        let mut deadline = Box::new(std::time::Instant::now() + RECEIVED_JPEG_TIME);
         let mut s = JpegSession::new();
+        if markers == Markers::All {
+            s.src.common.progress = &mut *progress;
+            s.src.common.client_data = (&raw mut *deadline).cast();
+        }
         jpeg_mem_src(&mut s.src, bytes.as_ptr(), bytes.len() as _);
-        jpeg_save_markers(&mut s.src, APP1, 0xFFFF);
-        jpeg_save_markers(&mut s.src, APP2, 0xFFFF);
+        match markers {
+            Markers::Sending => {
+                jpeg_save_markers(&mut s.src, APP1, 0xFFFF);
+                jpeg_save_markers(&mut s.src, APP2, 0xFFFF);
+            }
+            Markers::All => {
+                for marker in APP0..=APP15 {
+                    jpeg_save_markers(&mut s.src, marker, 0xFFFF);
+                }
+                jpeg_save_markers(&mut s.src, COM, 0xFFFF);
+            }
+        }
         jpeg_read_header(&mut s.src, 1);
+        if markers == Markers::All {
+            let pixels = u64::from(s.src.image_width) * u64::from(s.src.image_height);
+            if pixels > MAX_RECEIVED_PIXELS || pixels * s.src.num_components.max(0) as u64 > MAX_RECEIVED_JPEG_SAMPLES {
+                return Err("too many pixels".into());
+            }
+        }
         let coefficients = jpeg_read_coefficients(&mut s.src);
+        if markers == Markers::All {
+            // Damaged: refused here, before the encode, as well as after.
+            if (*s.src.common.err).num_warnings > 0 {
+                return Err("a damaged image".into());
+            }
+            // APP11 holds JUMBF boxes, Content Credentials (C2PA) among them,
+            // whose signature covers the file's bytes: rewritten, a genuine
+            // photo would read as altered.
+            let mut marker = s.src.marker_list;
+            while !marker.is_null() {
+                if i32::from((*marker).marker) == APP11 {
+                    return Err("it has APP11 (JUMBF) data, such as Content Credentials".into());
+                }
+                marker = (*marker).next;
+            }
+        }
 
         // At Max, mozjpeg's strongest settings: optimized Huffman tables and
         // searched progressive scans. None of the levels touch the
@@ -411,6 +665,20 @@ unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization) -> (Vec<u8>, Option<
             Optimization::Fast => s.dst.optimize_coding = 1,
             Optimization::Off => {}
         }
+        if markers == Markers::All {
+            // A JFIF marker only if it had one: libjpeg adds one to any
+            // YCbCr or gray image, which would put it before a camera's
+            // EXIF, which belongs right after the start. (Never one libjpeg
+            // wouldn't write, as for CMYK: then the source's is copied.)
+            let mut jfif = false;
+            let mut marker = s.src.marker_list;
+            while !marker.is_null() {
+                let m = &*marker;
+                jfif |= i32::from(m.marker) == APP0 && std::slice::from_raw_parts(m.data, m.data_length as usize).starts_with(b"JFIF\0");
+                marker = m.next;
+            }
+            s.dst.write_JFIF_header = (s.dst.write_JFIF_header != 0 && jfif).into();
+        }
         let (out, out_len) = (&raw mut s.out, &raw mut s.out_len);
         jpeg_mem_dest(&mut s.dst, out, out_len);
         jpeg_write_coefficients(&mut s.dst, coefficients);
@@ -420,18 +688,28 @@ unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization) -> (Vec<u8>, Option<
         while !marker.is_null() {
             let m = &*marker;
             let data = std::slice::from_raw_parts(m.data, m.data_length as usize);
-            match i32::from(m.marker) {
-                APP1 if data.starts_with(EXIF_SIGNATURE) => {
-                    orientation = exif_orientation(&data[EXIF_SIGNATURE.len()..]);
-                }
-                APP2 if data.starts_with(ICC_SIGNATURE) => {
+            let code = i32::from(m.marker);
+            if code == APP1 && data.starts_with(EXIF_SIGNATURE) {
+                orientation = exif_orientation(&data[EXIF_SIGNATURE.len()..]);
+            }
+            match markers {
+                Markers::Sending if code == APP2 && data.starts_with(ICC_SIGNATURE) => {
                     jpeg_write_marker(&mut s.dst, APP2, data.as_ptr(), data.len() as _);
                 }
-                _ => {}
+                Markers::Sending => {}
+                // libjpeg writes its own JFIF and Adobe markers when the
+                // color space calls for them; the source's would be
+                // doubled (jpegtran's `jcopy_markers_execute` skips them
+                // the same way).
+                Markers::All if code == APP0 && s.dst.write_JFIF_header != 0 && data.starts_with(b"JFIF\0") => {}
+                Markers::All if code == APP14 && s.dst.write_Adobe_marker != 0 && data.starts_with(b"Adobe") => {}
+                Markers::All => jpeg_write_marker(&mut s.dst, code, data.as_ptr(), data.len() as _),
             }
             marker = m.next;
         }
-        if let Some(orientation) = orientation.filter(|o| *o != 1) {
+        if markers == Markers::Sending
+            && let Some(orientation) = orientation.filter(|o| *o != 1)
+        {
             let exif = minimal_exif(orientation);
             jpeg_write_marker(&mut s.dst, APP1, exif.as_ptr(), exif.len() as _);
         }
@@ -439,7 +717,19 @@ unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization) -> (Vec<u8>, Option<
         jpeg_finish_compress(&mut s.dst);
         s.finished = true;
         jpeg_finish_decompress(&mut s.src);
-        (std::slice::from_raw_parts(s.out, s.out_len as usize).to_vec(), orientation)
+        if markers == Markers::All {
+            // libjpeg reads past damage with a warning, filling in what's
+            // missing: kept, that would change the picture.
+            if (*s.src.common.err).num_warnings > 0 {
+                return Err("a damaged image".into());
+            }
+            // Anything after the image's end (a gain map, a motion photo's
+            // video) isn't copied.
+            if (*s.src.src).bytes_in_buffer > 0 {
+                return Err("more after the image's end".into());
+            }
+        }
+        Ok((std::slice::from_raw_parts(s.out, s.out_len as usize).to_vec(), orientation))
     }
 }
 
@@ -653,6 +943,192 @@ mod tests {
         }
         assert_eq!(Optimization::from_setting(None), Optimization::Max);
         assert_eq!(Optimization::from_setting(Some(Optimization::Off.as_setting())), Optimization::Off);
+    }
+
+    fn count(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    #[test]
+    fn received_images_shrink_keeping_pixels_and_every_marker() {
+        let png = encode_png(64, 48, Some("taken at 47.6N 122.3W"));
+        let mut jpeg = with_metadata(&encode_jpeg(64, 48), 6);
+        // A comment, first.
+        let comment = b"\xFF\xFE\x00\x0Bshot here".to_vec();
+        jpeg.splice(2..2, comment);
+        for level in [Optimization::Max, Optimization::Fast] {
+            let p = compact_received(&png, "image/png", level).unwrap();
+            assert!(p.len() < png.len(), "{level:?}");
+            assert_eq!(decode_png(&p), gradient(64, 48), "{level:?}");
+            assert!(contains(&p, b"47.6N"), "{level:?}");
+
+            let j = compact_received(&jpeg, "image/jpeg", level).unwrap();
+            assert!(j.len() < jpeg.len(), "{level:?}");
+            assert_eq!(decode_jpeg(&j), decode_jpeg(&jpeg), "{level:?}");
+            for kept in [&b"47.6N"[..], b"fake profile", b"shot here"] {
+                assert!(contains(&j, kept), "{level:?} {}", String::from_utf8_lossy(kept));
+            }
+            // Orientation as it was, and libjpeg's own JFIF marker not doubled.
+            assert_eq!(probe(&j), probe(&jpeg), "{level:?}");
+            assert_eq!(count(&j, b"JFIF\0"), count(&jpeg, b"JFIF\0").max(1), "{level:?}");
+        }
+    }
+
+    /// The markers between SOI and the first frame or table, as (code, data).
+    fn app_markers(jpeg: &[u8]) -> Vec<(u8, Vec<u8>)> {
+        let mut at = 2;
+        let mut out = Vec::new();
+        while at + 4 <= jpeg.len() && jpeg[at] == 0xFF && matches!(jpeg[at + 1], 0xE0..=0xEF | 0xFE) {
+            let len = u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+            out.push((jpeg[at + 1], jpeg[at + 4..at + 2 + len].to_vec()));
+            at += 2 + len;
+        }
+        out
+    }
+
+    /// A JPEG without its JFIF marker, as cameras write them.
+    fn without_jfif(jpeg: &[u8]) -> Vec<u8> {
+        assert_eq!(&jpeg[2..4], &[0xFF, 0xE0]);
+        let len = u16::from_be_bytes([jpeg[4], jpeg[5]]) as usize;
+        [&jpeg[..2], &jpeg[4 + len..]].concat()
+    }
+
+    #[test]
+    fn received_jpegs_keep_their_markers_in_order_and_gain_none() {
+        let camera = with_metadata(&without_jfif(&encode_jpeg(64, 48)), 6);
+        let out = compact_received(&camera, "image/jpeg", Optimization::Max).unwrap();
+        // EXIF right after the start, no JFIF added, the rest in order.
+        assert_eq!(app_markers(&out), app_markers(&camera));
+        assert_eq!(app_markers(&out)[0].0, 0xE1);
+
+        // CMYK: libjpeg writes its own Adobe marker; one, not two.
+        let pixels: Vec<u8> = gradient(32, 32).chunks(3).flat_map(|p| [p[0], p[1], p[2], 40]).collect();
+        let mut cmyk = Vec::new();
+        jpeg_encoder::Encoder::new(&mut cmyk, 90).encode(&pixels, 32, 32, jpeg_encoder::ColorType::Cmyk).unwrap();
+        // The transcode itself: an image this small comes out no smaller.
+        let out = run_transcode(&cmyk, Optimization::Max, Markers::All).unwrap().0;
+        assert_eq!(count(&out, b"Adobe"), 1);
+        assert_eq!(count(&out, b"JFIF\0"), count(&cmyk, b"JFIF\0"));
+        assert_eq!(decode_jpeg(&out), decode_jpeg(&cmyk));
+    }
+
+    #[test]
+    fn received_images_with_more_after_their_end_are_left_alone() {
+        // An Ultra HDR gain map or a motion photo's video follows the image.
+        let mut jpeg = encode_jpeg(64, 48);
+        jpeg.extend_from_slice(b"ftypmp42 video here");
+        assert_eq!(compact_received(&jpeg, "image/jpeg", Optimization::Max), None);
+        let mut png = encode_png(64, 48, None);
+        png.extend_from_slice(b"more");
+        assert_eq!(compact_received(&png, "image/png", Optimization::Max), None);
+    }
+
+    #[test]
+    fn damaged_or_oversized_received_images_are_left_alone() {
+        // Cut off midway through its image data: libjpeg would fill in the
+        // rest with a warning.
+        let jpeg = encode_jpeg(64, 48);
+        let cut = jpeg[..jpeg.len() * 3 / 4].to_vec();
+        assert_eq!(compact_received(&cut, "image/jpeg", Optimization::Max), None);
+        // A small file claiming 65,000 x 65,000 pixels.
+        let mut huge = jpeg.clone();
+        let sof = huge.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        huge[sof + 5..sof + 9].copy_from_slice(&[0xFD, 0xE8, 0xFD, 0xE8]);
+        assert_eq!(probe(&huge).map(|(_, w, h)| (w, h)), Some((65000, 65000)));
+        assert_eq!(compact_received(&huge, "image/jpeg", Optimization::Max), None);
+    }
+
+    #[test]
+    fn received_pngs_keep_chunks_that_a_reduction_would_drop() {
+        // A background color chunk, which oxipng drops when it reduces the
+        // color type: this image is gray, stored as RGB.
+        let gray: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 251) as u8; 3]).collect();
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 64, 48);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.write_header().unwrap().write_image_data(&gray).unwrap();
+        let with_bkgd = png_with(&png, &[(b"bKGD", &[0, 9, 0, 9, 0, 9])]);
+        let out = compact_received(&with_bkgd, "image/png", Optimization::Max).unwrap();
+        assert!(contains(&out, b"bKGD"));
+        assert_eq!(decode_png(&out), gray);
+    }
+
+    /// `png` with `extra` chunks put in before its first IDAT.
+    fn png_with(png: &[u8], extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut c = (data.len() as u32).to_be_bytes().to_vec();
+            c.extend_from_slice(kind);
+            c.extend_from_slice(data);
+            // PNG's CRC-32, bit by bit.
+            let crc = ![&kind[..], data].concat().iter().fold(!0u32, |mut crc, byte| {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                }
+                crc
+            });
+            c.extend_from_slice(&crc.to_be_bytes());
+            c
+        }
+        let idat = png.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+        let added: Vec<u8> = extra.iter().flat_map(|(kind, data)| chunk(kind, data)).collect();
+        [&png[..idat], &added, &png[idat..]].concat()
+    }
+
+    #[test]
+    fn animated_and_credentialed_received_images_are_left_alone() {
+        let png = encode_png(64, 48, None);
+        assert!(compact_received(&png, "image/png", Optimization::Max).is_some());
+        // Its frames' sizes go unchecked by oxipng.
+        let animated = png_with(&png, &[(b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0])]);
+        assert_eq!(compact_received(&animated, "image/png", Optimization::Max), None);
+        // Content Credentials, which oxipng drops.
+        let signed = png_with(&png, &[(b"caBX", b"jumb")]);
+        assert_eq!(compact_received(&signed, "image/png", Optimization::Max), None);
+        // In a JPEG, APP11, whose signature covers the file's bytes.
+        let jpeg = encode_jpeg(64, 48);
+        assert!(compact_received(&jpeg, "image/jpeg", Optimization::Max).is_some());
+        let mut signed = jpeg[..2].to_vec();
+        signed.extend_from_slice(&[0xFF, 0xEB, 0x00, 0x08]);
+        signed.extend_from_slice(b"JPjumb");
+        signed.extend_from_slice(&jpeg[2..]);
+        assert_eq!(compact_received(&signed, "image/jpeg", Optimization::Max), None);
+    }
+
+    #[test]
+    fn a_panic_in_the_received_png_pool_is_counted_not_an_abort() {
+        // Its own pool, built as the shared one is, so other tests' PNGs
+        // don't see this panic.
+        let pool = PngPool::new().unwrap();
+        // As oxipng spawns its trials, and waits for them.
+        let panics = pool.panics.clone();
+        let result = pool.run(move || {
+            rayon::spawn(|| panic!("a trial failed"));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while panics.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        assert_eq!(result, None);
+        // And the pool still works.
+        assert_eq!(pool.run(|| 1 + 1), Some(2));
+    }
+
+    #[test]
+    fn received_images_are_left_alone_when_nothing_is_gained() {
+        let png = encode_png(64, 48, None);
+        assert_eq!(compact_received(&png, "image/png", Optimization::Off), None);
+        // The stored type says what it is; bytes that disagree are left.
+        assert_eq!(compact_received(&png, "image/jpeg", Optimization::Max), None);
+        assert_eq!(compact_received(&png, "application/octet-stream", Optimization::Max), None);
+        assert_eq!(compact_received(b"GIF89a....", "image/gif", Optimization::Max), None);
+        let mut broken = encode_jpeg(32, 32);
+        broken.truncate(40);
+        assert_eq!(compact_received(&broken, "image/jpeg", Optimization::Max), None);
+        // Already as small as it gets: no second pass.
+        let once = compact_received(&png, "image/png", Optimization::Max).unwrap();
+        assert_eq!(compact_received(&once, "image/png", Optimization::Max), None);
     }
 
     #[test]

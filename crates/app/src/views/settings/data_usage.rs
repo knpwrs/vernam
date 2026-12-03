@@ -1,5 +1,6 @@
 //! Desktop's Data usage page: media auto-download, and this app's lossless
-//! image optimization where Desktop has its sent media quality.
+//! image optimization (of images sent, and photos received) where Desktop
+//! has its sent media quality.
 
 use gpui_kit::{AnyElement, App, Entity, SharedString};
 use signal_backend::media::Optimization;
@@ -21,10 +22,16 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
     let explanation: SharedString = match current {
         Optimization::Max => {
             "Images you send are made as small as possible without changing a pixel (oxipng for PNG, mozjpeg for \
-             JPEG). Large images can take a few seconds."
+             JPEG), and photos you receive are kept that way on disk. Large images can take a few seconds."
         }
-        Optimization::Fast => "Images are made smaller without changing a pixel, trading some savings for speed.",
-        Optimization::Off => "Images are sent as they are, apart from removing metadata such as location.",
+        Optimization::Fast => {
+            "Images you send, and photos you receive, are made smaller without changing a pixel, trading some \
+             savings for speed."
+        }
+        Optimization::Off => {
+            "Images are sent as they are, apart from removing metadata such as location, and photos you receive \
+             are kept as they came."
+        }
     }
     .into();
     let auto = state.read(cx).prefs.auto_download;
@@ -52,7 +59,7 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
         None,
         [select(
             "image-optimization",
-            "Optimize images before sending",
+            "Optimize images",
             Some(explanation),
             vec![choice("Maximum", Optimization::Max), choice("Fast", Optimization::Fast), choice("Off", Optimization::Off)],
             false,

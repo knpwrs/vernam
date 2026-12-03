@@ -4992,6 +4992,44 @@ impl Actor {
         media::Optimization::from_setting(value.as_deref())
     }
 
+    /// A downloaded attachment as it's kept: a photo made smaller without
+    /// changing a pixel or its metadata (`media::compact_received`, at the
+    /// level images are sent with), anything else as it came. Only photos
+    /// shown as photos (with dimensions, as Desktop gives visual
+    /// attachments): a file sent as a document is kept byte for byte, as
+    /// stickers are.
+    async fn compact_received(&self, bytes: Vec<u8>, content_type: &str, shown: bool) -> Vec<u8> {
+        let level = self.image_optimization().await;
+        // Only these are made smaller; anything else needn't wait its turn.
+        let compactable = matches!(content_type, "image/jpeg" | "image/png");
+        if !shown || !compactable || level == media::Optimization::Off {
+            return bytes;
+        }
+        // Two at a time across every account: each can hold a few hundred
+        // megabytes and a core for a second or more.
+        // The permit goes with the work: a blocking task runs on even when
+        // this future is dropped (the account removed, say).
+        static COMPACTING: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+            std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+        let Ok(permit) = COMPACTING.clone().acquire_owned().await else { return bytes };
+        let (bytes, content_type) = (std::sync::Arc::new(bytes), content_type.to_owned());
+        let input = bytes.clone();
+        let smaller = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            media::compact_received(&input, &content_type, level)
+        })
+        .await
+        .ok()
+        .flatten();
+        match smaller {
+            Some(smaller) => {
+                debug!(from = bytes.len(), to = smaller.len(), "kept a received image smaller");
+                smaller
+            }
+            None => std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|bytes| bytes.to_vec()),
+        }
+    }
+
     /// Whether an account setting is on (unset: Desktop's default).
     pub(crate) async fn setting_on(&self, setting: AccountSetting) -> bool {
         setting.is_on(self.db.setting(setting.key()).await.ok().flatten().as_deref())
@@ -6076,6 +6114,8 @@ impl Actor {
             Ok(bytes) => bytes,
             Err(error) => return self.error("failed to download attachment", error),
         };
+        let shown = !sticker && pointer.width.is_some_and(|w| w > 0) && pointer.height.is_some_and(|h| h > 0);
+        let bytes = self.compact_received(bytes, pointer.content_type.as_deref().unwrap_or_default(), shown).await;
         let ext = extension_for(pointer);
         let path = self
             .config
@@ -6230,6 +6270,8 @@ impl Actor {
             anyhow::bail!("it's over Signal's receive limit");
         }
         let bytes = self.remote_bytes(manager, remote, meta.size).await?;
+        let shown = !meta.sticker && meta.width.is_some_and(|w| w > 0) && meta.height.is_some_and(|h| h > 0);
+        let bytes = self.compact_received(bytes, &meta.content_type, shown).await;
         let pointer = AttachmentPointer {
             content_type: Some(meta.content_type.clone()),
             file_name: meta.file_name.clone(),

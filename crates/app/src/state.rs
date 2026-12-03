@@ -388,7 +388,8 @@ pub struct AppState {
     /// Every favorite, by (pack id, sticker id), including those whose
     /// image hasn't downloaded yet (Desktop's `getIsFavoriteStickerSelector`).
     pub favorite_sticker_ids: std::collections::HashSet<(Vec<u8>, u32)>,
-    /// How images are optimized before sending (our setting, not Signal's).
+    /// How images sent, and photos received, are optimized (our setting,
+    /// not Signal's).
     pub image_optimization: signal_backend::media::Optimization,
     /// Settings' other values (theme, zoom, the account's on/off settings).
     pub prefs: crate::prefs::Prefs,
