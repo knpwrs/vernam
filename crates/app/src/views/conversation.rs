@@ -2351,12 +2351,14 @@ impl ConversationView {
 
     /// A message as the edit history shows it (Desktop's
     /// `EditHistoryMessagesModal`): its bubble alone, nothing clickable in
-    /// its time line.
+    /// its time line. Its photos come from the chat's cache, which already
+    /// holds them: the history is a dialog, drawn outside the chat's own
+    /// scope, where they'd otherwise be kept until the app quits.
     pub(crate) fn render_history_bubble(&mut self, message: &Message, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         self.drawing_history = true;
         let bubble = self.render_bubble(message, false, true, true, palette, cx);
         self.drawing_history = false;
-        bubble
+        div().image_cache(self.image_cache.clone()).child(bubble).into_any_element()
     }
 
     /// `first`/`last`: the message's place in a run from the same sender,
