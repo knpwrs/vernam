@@ -57,9 +57,11 @@ pub fn open(state: Entity<AppState>, tone: Option<SkinTone>, window: &mut Window
         _picked: None,
     });
     let subscription = {
-        let model = model.clone();
+        // Weak: the draft keeps this subscription and the picker, so a strong
+        // handle here would keep all three alive after the dialog closes.
+        let model = model.downgrade();
         window.subscribe(&picker, cx, move |_, event: &PickerEvent, window, cx| {
-            model.update(cx, |m, _| match event {
+            let _ = model.update(cx, |m, _| match event {
                 PickerEvent::Picked(glyph) => m.pick(glyph.clone()),
                 _ => m.selected = None,
             });
@@ -158,6 +160,23 @@ mod tests {
             let saved = futures::executor::block_on(backend.spawn(async move { db.setting(signal_backend::SETTING_PREFERRED_REACTIONS).await }));
             saved.ok().flatten().is_some_and(|json| json.contains("🔥"))
         });
+        backend.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_and_its_picker_are_freed_once_closed(cx: &mut gpui_kit::TestAppContext) {
+        let (backend, state, mut cx, _dir) = demo(cx);
+        let cx = &mut cx;
+        let draft = cx.update(|window, cx| open(state.clone(), None, window, cx));
+        wait(cx, "the dialog", &mut |cx| shows(cx, "customize-reactions-dialog"));
+        let picker = draft.read_with(cx, |d, _| d.picker.downgrade());
+        let weak = draft.downgrade();
+        drop(draft);
+        cx.update(|window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_all_dialogs(cx);
+        });
+        wait(cx, "the draft and picker to be freed", &mut |_| weak.upgrade().is_none() && picker.upgrade().is_none());
         backend.shutdown();
     }
 }
