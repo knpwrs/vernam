@@ -221,6 +221,12 @@ pub struct StoryCreator {
     /// The link button's URL field, and whether it's open.
     pub(crate) link_input: Entity<InputState>,
     pub(crate) link_open: bool,
+    /// The link field's URL and the link it stands for (the URL without
+    /// tracking parameters), kept so drawing doesn't check it again.
+    link_field: std::cell::RefCell<(String, String)>,
+    /// The text's first link, and whether it has tracking parameters, so
+    /// typing after it doesn't check it again on every keystroke.
+    text_link_checked: Option<(String, bool)>,
     /// The last link looked up, from the text or the link field.
     fetched: Option<FetchedLink>,
     /// The link preview the story shows.
@@ -294,7 +300,7 @@ impl StoryCreator {
             cx.subscribe(&color, |_, _, _: &SliderEvent, cx| cx.notify()),
             cx.subscribe(&link_input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let url = input.read(cx).value().trim().to_owned();
+                    let url = this.link_field_url(input.read(cx).value().trim());
                     if signal_backend::link_preview::should_preview(&url) {
                         this.look_up(url, cx);
                     }
@@ -317,6 +323,8 @@ impl StoryCreator {
             color,
             link_input,
             link_open: false,
+            link_field: Default::default(),
+            text_link_checked: None,
             fetched: None,
             applied: None,
             preview_task: None,
@@ -396,17 +404,50 @@ impl StoryCreator {
         if matches!(&self.applied, Some(AppliedLink::Automatic(p)) if !links.contains(&p.url)) {
             self.applied = None;
         }
+        // Not Desktop's: a first link with tracking parameters isn't looked
+        // up, as fetching it would send them along, and the story has no
+        // preview from its text (the composer's rule; the link field adds a
+        // link without them instead).
+        if self.first_link_tracked(text) {
+            if matches!(self.applied, Some(AppliedLink::Automatic(_))) {
+                self.applied = None;
+            }
+            // A pending lookup the text started (perhaps for the link as it
+            // was before its tracking was typed), not the link field's.
+            let field = self.link_field_url(self.link_input.read(cx).value().trim());
+            if self.fetched.as_ref().is_some_and(|f| f.preview.is_none() && f.url != field) {
+                self.fetched = None;
+                self.preview_task = None;
+            }
+            return;
+        }
         if let Some(link) = signal_backend::link_preview::first_previewable(text) {
             self.look_up(link, cx);
         }
     }
 
+    /// Whether the first link in `text` worth previewing has tracking
+    /// parameters.
+    fn first_link_tracked(&mut self, text: &str) -> bool {
+        let Some(link) = signal_backend::link_preview::first_previewable(text) else { return false };
+        if let Some((checked, tracked)) = &self.text_link_checked
+            && *checked == link
+        {
+            return *tracked;
+        }
+        let tracked = crate::tracking::clean_link(&link).is_some();
+        self.text_link_checked = Some((link, tracked));
+        tracked
+    }
+
     pub(crate) fn on_link_preview(&mut self, url: &str, preview: Option<Rc<LinkPreviewDraft>>, cx: &mut Context<Self>) {
         let Some(fetched) = self.fetched.as_mut().filter(|f| f.url == url) else { return };
         fetched.preview = Some(preview.clone());
+        let text = self.text.read(cx).value().to_string();
         if let Some(preview) = preview
             && !matches!(self.applied, Some(AppliedLink::Manual(_)))
-            && signal_backend::link_preview::links_in(self.text.read(cx).value().as_ref()).contains(&preview.url)
+            && signal_backend::link_preview::links_in(&text).contains(&preview.url)
+            && !self.first_link_tracked(&text)
         {
             self.applied = Some(AppliedLink::Automatic(preview));
         }
@@ -415,8 +456,20 @@ impl StoryCreator {
 
     /// The link field's preview, once it's found.
     fn link_field_preview(&self, cx: &gpui_kit::App) -> Option<Rc<LinkPreviewDraft>> {
-        let url = self.link_input.read(cx).value().trim().to_owned();
+        let url = self.link_field_url(self.link_input.read(cx).value().trim());
         self.fetched.as_ref().filter(|f| f.url == url).and_then(|f| f.preview.clone().flatten())
+    }
+
+    /// The link the link field's `typed` URL adds: the URL without its
+    /// tracking parameters, if it has any. Not Desktop's, which adds the
+    /// URL as typed. A redirect stands for where it leads, so one to an
+    /// `http` page adds nothing, as that page typed would.
+    fn link_field_url(&self, typed: &str) -> String {
+        let mut field = self.link_field.borrow_mut();
+        if field.0 != typed {
+            *field = (typed.to_owned(), crate::tracking::clean_link(typed).unwrap_or_else(|| typed.to_owned()));
+        }
+        field.1.clone()
     }
 
     /// The link field's "Add link": the story shows its preview.

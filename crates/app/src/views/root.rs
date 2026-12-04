@@ -1185,6 +1185,33 @@ mod tests {
         });
         assert_eq!(shown(&cx), None, "it goes with the link");
 
+        // A link with tracking in the text isn't looked up.
+        let tracked = "https://youtu.be/dQw4w9WgXcQ?si=abc";
+        cx.update(|window, cx| {
+            creator.update(cx, |c, cx| {
+                c.text.update(cx, |input, cx| input.set_value(format!("Watch {tracked}"), window, cx));
+                c.on_text_changed(&format!("Watch {tracked}"), cx);
+                c.on_link_preview(tracked, Some(std::rc::Rc::new(signal_backend::LinkPreviewDraft { url: tracked.into(), ..draft.clone() })), cx);
+            })
+        });
+        assert_eq!(shown(&cx), None, "no preview fetched with the tracking");
+        // Nor does a later link have one while a first link has tracking.
+        cx.update(|window, cx| {
+            creator.update(cx, |c, cx| {
+                c.text.update(cx, |input, cx| input.set_value(format!("Read {url}"), window, cx));
+                c.on_text_changed(&format!("Read {url}"), cx);
+                c.on_link_preview(url, Some(std::rc::Rc::new(draft.clone())), cx);
+            })
+        });
+        assert_eq!(shown(&cx).as_deref(), Some(url));
+        cx.update(|window, cx| {
+            creator.update(cx, |c, cx| {
+                c.text.update(cx, |input, cx| input.set_value(format!("Watch {tracked}, read {url}"), window, cx));
+                c.on_text_changed(&format!("Watch {tracked}, read {url}"), cx);
+            })
+        });
+        assert_eq!(shown(&cx), None, "the first link counts");
+
         // Added with the link button, it stays.
         cx.update(|window, cx| {
             creator.update(cx, |c, cx| {
@@ -1205,6 +1232,28 @@ mod tests {
         });
         assert_eq!(shown(&cx).as_deref(), Some(url));
 
+        // A link with tracking typed in the link field is looked up, and
+        // added, without it.
+        let donate = "https://signal.org/donate/";
+        cx.update(|window, cx| {
+            // set_value doesn't emit the change typing would.
+            creator.update(cx, |c, cx| {
+                c.link_input.update(cx, |input, cx| {
+                    input.set_value(format!("{donate}?utm_source=x"), window, cx);
+                    cx.emit(gpui_kit::component::input::InputEvent::Change);
+                })
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            creator.update(cx, |c, cx| {
+                c.on_link_preview(donate, Some(std::rc::Rc::new(signal_backend::LinkPreviewDraft { url: donate.into(), ..draft.clone() })), cx)
+            })
+        });
+        click(&mut cx, "story-link");
+        click(&mut cx, "story-add-link");
+        assert_eq!(shown(&cx).as_deref(), Some(donate));
+
         let before = state.read_with(&cx, |s, _| s.stories.iter().filter(|s| s.author.is_none()).count());
         creator.update(&mut cx, |c, cx| {
             c.targets.insert(Target::Group(HIKERS.into()));
@@ -1213,7 +1262,7 @@ mod tests {
         wait(&mut cx, "the story", &|cx| state.read_with(cx, |s, _| s.stories.iter().filter(|s| s.author.is_none()).count() == before + 1));
         let posted = state.read_with(&cx, |s, _| s.stories.iter().filter(|s| s.author.is_none()).max_by_key(|s| s.sent_at).cloned().unwrap());
         let signal_store::StoryContent::Text(text) = posted.content else { panic!("a text story") };
-        assert_eq!((text.text.as_str(), text.preview.map(|p| p.url)), ("Worth a read", Some(url.to_owned())));
+        assert_eq!((text.text.as_str(), text.preview.map(|p| p.url)), ("Worth a read", Some(donate.to_owned())));
         assert_eq!(text.foreground, Some(0xff00_ffd0));
         backend.shutdown();
     }
