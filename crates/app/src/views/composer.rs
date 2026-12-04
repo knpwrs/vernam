@@ -259,6 +259,15 @@ pub struct Composer {
     /// they're in the draft (not with "Remove tracking from pasted links",
     /// which removes them at once).
     tracked: Vec<crate::tracking::Tracked>,
+    /// Links with tracking whose offer was dismissed in this draft: they
+    /// may have previews. No other link with tracking gets one. Not saved
+    /// with the draft: a restored draft's link goes without a preview
+    /// again, the safe way to forget.
+    kept_tracking: std::collections::HashSet<String>,
+    /// The last link checked for tracking, and whether it had any, so
+    /// typing outside the link doesn't check it again on every keystroke
+    /// (typing the link itself does, once a keystroke).
+    tracking_checked: Option<(String, bool)>,
     preview_task: Option<Task<()>>,
     typing_sent_at: Option<Instant>,
     draft_task: Option<Task<()>>,
@@ -412,6 +421,8 @@ impl Composer {
             link_preview: None,
             dismissed_previews: Default::default(),
             tracked: Vec::new(),
+            kept_tracking: Default::default(),
+            tracking_checked: None,
             preview_task: None,
             typing_sent_at: None,
             draft_task: None,
@@ -626,7 +637,7 @@ impl Composer {
             self.link_preview = Some(StagedPreview { url: p.url.clone(), state });
         }
         self.editing = Some(message);
-        self.tracked.clear();
+        self.forget_tracking();
         self.input.update(cx, |input, cx| input.set_content(body, &styles, window, cx));
         self.focus(window, cx);
         cx.notify();
@@ -645,7 +656,7 @@ impl Composer {
         if self.editing.take().is_some() {
             self.mentions.clear();
             self.take_link_preview(cx);
-            self.tracked.clear();
+            self.forget_tracking();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             cx.notify();
         }
@@ -712,6 +723,11 @@ impl Composer {
         if !self.tracked.is_empty() {
             let still = tracked_in(&text, &self.tracked, None);
             self.tracked.retain(|t| still.iter().any(|(r, _)| text[r.clone()] == t.link));
+        }
+        // So does a dismissal: the link typed again later is checked again.
+        if !self.kept_tracking.is_empty() {
+            let links = signal_backend::link_preview::links_in(&text);
+            self.kept_tracking.retain(|k| links.contains(k));
         }
         self.check_spelling_later(text.clone(), cx);
         self.update_typeahead(&text, cursor, cx);
@@ -1183,7 +1199,7 @@ impl Composer {
             if !text.is_empty() && (text != original.body || text_styles != original_styles || !same_people || !same_preview) {
                 self.state.read(cx).send(Command::EditMessage { message_id: original.id, body, mentions, styles, preview });
             }
-            self.tracked.clear();
+            self.forget_tracking();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             self.save_draft_later(cx);
             self.set_large(false, cx);
@@ -1222,7 +1238,7 @@ impl Composer {
         if self.state.read(cx).prefs.on(crate::prefs::Toggle::MessageSounds) {
             crate::sounds::play(crate::sounds::Sound::Whoosh);
         }
-        self.tracked.clear();
+        self.forget_tracking();
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.typing_sent_at = None; // sending a message implicitly stops typing
         self.save_draft_later(cx);
@@ -1316,7 +1332,7 @@ impl Composer {
         self.files.retain(|f| !went.files.iter().any(|b| Arc::ptr_eq(b, &f.bytes)));
         if self.input.read(cx).trimmed().0 == went.text {
             self.mentions.clear();
-            self.tracked.clear();
+            self.forget_tracking();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         // Nothing was sent, so typing stops by saying so.
@@ -1363,10 +1379,14 @@ impl Composer {
             self.drop_link_preview(cx);
             return;
         }
-        // A message with attachments has no preview, edited or not.
+        // A message with attachments has no preview, edited or not. Nor,
+        // unlike Desktop, does a link with tracking parameters, typed or
+        // pasted: fetching it would send them along. Only dismissing its
+        // offer lets it have one. As Desktop, only the first link is
+        // previewed, so a tracked first link means no preview at all.
         let link = signal_backend::link_preview::first_previewable(text)
             .filter(|l| !self.dismissed_previews.contains(l))
-            .filter(|l| !self.tracked.iter().any(|t| l.ends_with(&t.link)))
+            .filter(|l| self.kept_tracking.contains(l) || !self.has_tracking(l))
             .filter(|_| self.editing.as_ref().is_none_or(|m| m.attachments.is_empty()));
         if self.link_preview.as_ref().map(|p| &p.url) == link.as_ref() {
             return;
@@ -1719,15 +1739,37 @@ impl Composer {
             let found = tracked_in(&draft, &tracked, None);
             for t in tracked {
                 if found.iter().any(|(r, _)| draft[r.clone()] == t.link) && !this.tracked.contains(&t) {
+                    // Offered again, so no preview until this offer is answered.
+                    this.kept_tracking.remove(&t.link);
                     this.tracked.push(t);
                 }
             }
             // No preview fetched for a link while it's offered: the fetch
-            // would carry the tracking. Unlike Desktop, then, a message sent
-            // without answering the offer goes without a preview.
+            // would carry the tracking (`update_link_preview` skips every
+            // link with tracking, pasted or typed, until its offer is
+            // dismissed). Unlike Desktop, then, such a message goes without
+            // a preview.
             this.update_link_preview(&draft, cx);
             cx.notify();
         });
+    }
+
+    /// A new draft: no offers, and nothing kept.
+    fn forget_tracking(&mut self) {
+        self.tracked.clear();
+        self.kept_tracking.clear();
+    }
+
+    /// Whether `link` carries tracking parameters (see [`Self::kept_tracking`]).
+    fn has_tracking(&mut self, link: &str) -> bool {
+        if let Some((checked, tracked)) = &self.tracking_checked
+            && checked == link
+        {
+            return *tracked;
+        }
+        let tracked = crate::tracking::clean_link(link).is_some();
+        self.tracking_checked = Some((link.to_owned(), tracked));
+        tracked
     }
 
     /// Puts each offered link in the draft without its tracking, as one
@@ -1743,7 +1785,7 @@ impl Composer {
 
     /// The offer's ✕: the links stay, and may have their previews now.
     fn keep_tracking(&mut self, cx: &mut Context<Self>) {
-        self.tracked.clear();
+        self.kept_tracking.extend(self.tracked.drain(..).map(|t| t.link));
         let text = self.input.read(cx).value().to_string();
         self.update_link_preview(&text, cx);
         cx.notify();
@@ -3406,6 +3448,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(text(&f, cx), format!("watch {LINK} later https://signal.org/"));
         assert_eq!(offered(cx), 0);
+        assert_eq!(staged(cx), None, "nor a preview with the tracking back");
 
         // Deleting the link withdraws an offer.
         cx.update_window(f.window, |_, window, cx| {
@@ -3417,6 +3460,47 @@ mod tests {
         cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(gpui_kit::component::input::Undo), cx)).unwrap();
         cx.run_until_parked();
         assert_eq!(offered(cx), 0);
+
+        // A typed link with tracking gets no offer and no preview, while a
+        // pasted one whose offer is dismissed gets its preview.
+        let set = |value: String, cx: &mut TestAppContext| {
+            // set_value doesn't emit a change like typing does.
+            cx.update_window(f.window, |_, window, cx| {
+                f.composer.update(cx, |c, cx| {
+                    c.input.update(cx, |i, cx| i.set_value(value, window, cx));
+                    c.on_change(window, cx);
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        set(format!("{LINK} "), cx);
+        assert_eq!((offered(cx), staged(cx)), (0, None));
+        set("https://signal.org/ ".into(), cx);
+        assert_eq!(staged(cx).as_deref(), Some("https://signal.org/"), "the check isn't stuck");
+        set(String::new(), cx);
+        paste(LINK.into(), cx);
+        assert_eq!(offered(cx), 1);
+        let mut vcx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+        vcx.run_until_parked();
+        let keep = vcx.debug_bounds("keep-tracking").expect("the offer shows");
+        vcx.simulate_click(keep.center(), gpui_kit::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!((text(&f, cx), offered(cx)), (LINK.to_owned(), 0));
+        assert_eq!(staged(cx).as_deref(), Some(LINK), "kept, so it may have its preview");
+        // Deleted and typed again, it's checked again.
+        set(String::new(), cx);
+        set(LINK.into(), cx);
+        assert_eq!(staged(cx), None);
+        // Pasted again, it's offered again, and its preview waits.
+        set(String::new(), cx);
+        cx.update_window(f.window, |_, _, cx| {
+            f.composer.update(cx, |c, _| c.kept_tracking.insert(LINK.into()));
+        })
+        .unwrap();
+        paste(LINK.into(), cx);
+        assert_eq!((offered(cx), staged(cx)), (1, None));
+        set(String::new(), cx);
 
         // Sending takes the offer with the draft.
         paste(format!(" {LINK}"), cx);
