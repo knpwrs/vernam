@@ -394,11 +394,18 @@ fn chats_toggles_save_and_contacts_import(cx: &mut TestAppContext) {
     // This device's spell check and formatting popover, on by default.
     assert_eq!(h.value(cx, "spell-check").as_deref(), Some("on"));
     assert_eq!(h.value(cx, "text-formatting").as_deref(), Some("on"));
+    // Pasted links are offered, not cleaned, until this is on.
+    assert_eq!(h.value(cx, "remove-tracking").as_deref(), Some("off"));
     h.click(cx, "spell-check");
     h.click(cx, "text-formatting");
-    assert!(wait(cx, |_| h.stored("spell_check").as_deref() == Some("false") && h.stored("text_formatting").as_deref() == Some("false")));
+    h.click(cx, "remove-tracking");
+    assert!(wait(cx, |_| h.stored("spell_check").as_deref() == Some("false")
+        && h.stored("text_formatting").as_deref() == Some("false")
+        && h.stored("remove_tracking").as_deref() == Some("true")));
     h.click(cx, "keep-muted-chats-archived");
     h.click(cx, "address-book-photos");
+    // The text input rows run past the dialog's first screen.
+    h.scroll_down(cx);
     h.click(cx, "link-previews");
     h.click(cx, "auto-convert-emoji");
     assert!(wait(cx, |_| h.stored(signal_backend::SETTING_KEEP_MUTED_CHATS_ARCHIVED).as_deref() == Some("true")
@@ -411,7 +418,6 @@ fn chats_toggles_save_and_contacts_import(cx: &mut TestAppContext) {
     // "Import now": the demo phone answers at once, and the time shows.
     assert_eq!(cx.read(|cx| h.state.read(cx).prefs.contacts_synced_at), None);
     // Below the chat folders row.
-    h.scroll_down(cx);
     h.click(cx, "import-contacts");
     assert!(wait(cx, |cx| h.state.read_with(cx, |s, _| s.contact_sync == ContactSync::Idle && s.prefs.contacts_synced_at.is_some())));
 }

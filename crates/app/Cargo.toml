@@ -28,6 +28,8 @@ tracing-appender = "0.2"
 directories = "6"
 hex = "0.4"
 linkify = "0.10"
+# Tracking parameters in pasted links: ClearURLs' rules (LGPL-3.0).
+clearurls = "0.0.7"
 url = "2"
 # Frames for looping video (GIFs) handed to gpui.
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }

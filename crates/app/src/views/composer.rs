@@ -211,6 +211,20 @@ impl Suggestions {
     }
 }
 
+/// Where each of `links` is in `text` (within `within`, if given), with
+/// its clean form. A link typed onto a word ("seehttps://…") still counts:
+/// the link is the end of what linkify finds there.
+fn tracked_in(text: &str, links: &[crate::tracking::Tracked], within: Option<Range<usize>>) -> Vec<(Range<usize>, String)> {
+    crate::tracking::find_links(text)
+        .filter_map(|l| {
+            let found = l.as_str();
+            let t = links.iter().find(|t| found.ends_with(&t.link) && !found[..found.len() - t.link.len()].contains("://"))?;
+            let range = l.end() - t.link.len()..l.end();
+            within.as_ref().is_none_or(|w| w.start <= range.start && range.end <= w.end).then(|| (range, t.clean.clone()))
+        })
+        .collect()
+}
+
 /// Members offered at once (Desktop's list scrolls; eight fit).
 const MENTION_LIMIT: usize = 8;
 
@@ -241,6 +255,10 @@ pub struct Composer {
     link_preview: Option<StagedPreview>,
     /// Links whose preview was dismissed in this draft.
     dismissed_previews: std::collections::HashSet<String>,
+    /// Pasted links with tracking parameters, offered for removal while
+    /// they're in the draft (not with "Remove tracking from pasted links",
+    /// which removes them at once).
+    tracked: Vec<crate::tracking::Tracked>,
     preview_task: Option<Task<()>>,
     typing_sent_at: Option<Instant>,
     draft_task: Option<Task<()>>,
@@ -285,6 +303,7 @@ impl Composer {
             }
             input
         });
+        crate::tracking::warm();
         let composer = cx.entity().downgrade();
         input.update(cx, |input, _| {
             input.set_context_menu(move |menu, click, _, cx| match composer.upgrade() {
@@ -392,6 +411,7 @@ impl Composer {
             scheduling: false,
             link_preview: None,
             dismissed_previews: Default::default(),
+            tracked: Vec::new(),
             preview_task: None,
             typing_sent_at: None,
             draft_task: None,
@@ -606,6 +626,7 @@ impl Composer {
             self.link_preview = Some(StagedPreview { url: p.url.clone(), state });
         }
         self.editing = Some(message);
+        self.tracked.clear();
         self.input.update(cx, |input, cx| input.set_content(body, &styles, window, cx));
         self.focus(window, cx);
         cx.notify();
@@ -624,6 +645,7 @@ impl Composer {
         if self.editing.take().is_some() {
             self.mentions.clear();
             self.take_link_preview(cx);
+            self.tracked.clear();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             cx.notify();
         }
@@ -685,6 +707,11 @@ impl Composer {
         // Nothing left to mention: forget picks, so "@Name" typed later is text.
         if text.is_empty() {
             self.mentions.clear();
+        }
+        // An offer goes with the links it's for (deleted or cleaned).
+        if !self.tracked.is_empty() {
+            let still = tracked_in(&text, &self.tracked, None);
+            self.tracked.retain(|t| still.iter().any(|(r, _)| text[r.clone()] == t.link));
         }
         self.check_spelling_later(text.clone(), cx);
         self.update_typeahead(&text, cursor, cx);
@@ -1156,6 +1183,7 @@ impl Composer {
             if !text.is_empty() && (text != original.body || text_styles != original_styles || !same_people || !same_preview) {
                 self.state.read(cx).send(Command::EditMessage { message_id: original.id, body, mentions, styles, preview });
             }
+            self.tracked.clear();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
             self.save_draft_later(cx);
             self.set_large(false, cx);
@@ -1194,6 +1222,7 @@ impl Composer {
         if self.state.read(cx).prefs.on(crate::prefs::Toggle::MessageSounds) {
             crate::sounds::play(crate::sounds::Sound::Whoosh);
         }
+        self.tracked.clear();
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.typing_sent_at = None; // sending a message implicitly stops typing
         self.save_draft_later(cx);
@@ -1287,6 +1316,7 @@ impl Composer {
         self.files.retain(|f| !went.files.iter().any(|b| Arc::ptr_eq(b, &f.bytes)));
         if self.input.read(cx).trimmed().0 == went.text {
             self.mentions.clear();
+            self.tracked.clear();
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         // Nothing was sent, so typing stops by saying so.
@@ -1336,6 +1366,7 @@ impl Composer {
         // A message with attachments has no preview, edited or not.
         let link = signal_backend::link_preview::first_previewable(text)
             .filter(|l| !self.dismissed_previews.contains(l))
+            .filter(|l| !self.tracked.iter().any(|t| l.ends_with(&t.link)))
             .filter(|_| self.editing.as_ref().is_none_or(|m| m.attachments.is_empty()));
         if self.link_preview.as_ref().map(|p| &p.url) == link.as_ref() {
             return;
@@ -1658,6 +1689,104 @@ impl Composer {
             }
         }
         handled
+    }
+
+    /// Pasted text with links that carry tracking parameters: they're
+    /// removed from what was pasted once it's in, or offered for removal.
+    /// Not Desktop's.
+    fn check_pasted_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let tracked = crate::tracking::tracked_links(&text);
+        if tracked.is_empty() {
+            return;
+        }
+        let at = self.input.read(cx).selected_range();
+        let at = at.start.min(at.end);
+        // After the input has taken the paste, leaving the caret after it.
+        cx.defer_in(window, move |this, _, cx| {
+            let (draft, caret) = {
+                let input = this.input.read(cx);
+                (input.value().to_string(), input.cursor())
+            };
+            if this.state.read(cx).prefs.on(crate::prefs::Toggle::RemoveTracking) {
+                let edits = tracked_in(&draft, &tracked, Some(at..caret.max(at)));
+                this.input.update(cx, |input, cx| input.replace_ranges(edits, cx));
+                return;
+            }
+            let found = tracked_in(&draft, &tracked, None);
+            for t in tracked {
+                if found.iter().any(|(r, _)| draft[r.clone()] == t.link) && !this.tracked.contains(&t) {
+                    this.tracked.push(t);
+                }
+            }
+            // No preview fetched for a link while it's offered: the fetch
+            // would carry the tracking. Unlike Desktop, then, a message sent
+            // without answering the offer goes without a preview.
+            this.update_link_preview(&draft, cx);
+            cx.notify();
+        });
+    }
+
+    /// Puts each offered link in the draft without its tracking, as one
+    /// undo step. The input's change event brings `on_change`, and with it
+    /// the clean link's preview.
+    fn remove_tracking(&mut self, cx: &mut Context<Self>) {
+        let links = std::mem::take(&mut self.tracked);
+        let text = self.input.read(cx).value().to_string();
+        let edits = tracked_in(&text, &links, None);
+        self.input.update(cx, |input, cx| input.replace_ranges(edits, cx));
+        cx.notify();
+    }
+
+    /// The offer's ✕: the links stay, and may have their previews now.
+    fn keep_tracking(&mut self, cx: &mut Context<Self>) {
+        self.tracked.clear();
+        let text = self.input.read(cx).value().to_string();
+        self.update_link_preview(&text, cx);
+        cx.notify();
+    }
+
+    fn render_tracking_offer(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use gpui_kit::component::Sizable as _;
+        use gpui_kit::component::button::Button;
+        let label: SharedString = match self.tracked.len() {
+            0 => return None,
+            1 => "This link has tracking parameters".into(),
+            n => format!("{n} links have tracking parameters").into(),
+        };
+        Some(
+            div()
+                .mx_3()
+                .mt_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .pl_3()
+                .pr_2()
+                .py_1()
+                .rounded_lg()
+                .bg(palette.input_bg)
+                .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
+                .child(
+                    div().debug_selector(|| "remove-tracking".into()).child(
+                        Button::new("remove-tracking").label("Remove").outline().small().on_click(cx.listener(
+                            |this, _, _, cx| this.remove_tracking(cx),
+                        )),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("keep-tracking")
+                        .debug_selector(|| "keep-tracking".into())
+                        .p_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.keep_tracking(cx)))
+                        .child(Icon::new(IconName::X).size_4().text_color(palette.text_secondary)),
+                ),
+        )
     }
 
     fn render_files(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2208,6 +2337,8 @@ impl Render for Composer {
             .capture_action(cx.listener(|this, _: &Paste, window, cx| {
                 if this.paste_image(window, cx) {
                     cx.stop_propagation();
+                } else {
+                    this.check_pasted_links(window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
@@ -2304,6 +2435,7 @@ impl Render for Composer {
                     }
                 }))
             })
+            .when_some(self.render_tracking_offer(palette, cx), |d, offer| d.child(offer))
             .when_some(self.render_link_preview(palette, cx), |d, card| d.child(card))
             .when(!self.images.is_empty(), |d| d.child(self.render_images(palette, cx)))
             .when(!self.files.is_empty(), |d| d.child(self.render_files(palette, cx)))
@@ -3233,6 +3365,81 @@ mod tests {
         .unwrap();
         assert_eq!(cx.update(|cx| f.composer.read(cx).images.len()), 0);
         assert_eq!(text(&f, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn pasted_tracking_is_offered_for_removal_or_removed(cx: &mut TestAppContext) {
+        const LINK: &str = "https://www.youtube.com/live/Zbyu9eYSESA?is=-0iogsUyyFA-jtsq";
+        let f = mount(cx);
+        let target = input_id(&f, cx);
+        cx.update_window(f.window, |_, window, cx| window.click(target, cx)).unwrap();
+        let paste = |text: String, cx: &mut TestAppContext| {
+            cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text)));
+            cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(Paste), cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let offered = |cx: &mut TestAppContext| cx.update(|cx| f.composer.read(cx).tracked.len());
+
+        let staged = |cx: &mut TestAppContext| cx.update(|cx| f.composer.read(cx).link_preview.as_ref().map(|p| p.url.clone()));
+
+        // Pasted as it was, with an offer, and no preview fetched with the
+        // tracking in it.
+        paste(format!("watch {LINK} later"), cx);
+        assert_eq!(text(&f, cx), format!("watch {LINK} later"));
+        assert_eq!(offered(cx), 1);
+        assert_eq!(staged(cx), None);
+        // A link without tracking adds nothing to it.
+        paste(" https://signal.org/".into(), cx);
+        assert_eq!(offered(cx), 1);
+
+        let mut vcx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+        vcx.run_until_parked();
+        let remove = vcx.debug_bounds("remove-tracking").expect("the offer shows");
+        vcx.simulate_click(remove.center(), gpui_kit::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(text(&f, cx), "watch https://www.youtube.com/live/Zbyu9eYSESA later https://signal.org/");
+        assert_eq!(offered(cx), 0);
+        assert_eq!(staged(cx).as_deref(), Some("https://www.youtube.com/live/Zbyu9eYSESA"), "the clean link's preview");
+
+        // ⌘Z puts it back in one step; the offer doesn't come back.
+        cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(gpui_kit::component::input::Undo), cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(text(&f, cx), format!("watch {LINK} later https://signal.org/"));
+        assert_eq!(offered(cx), 0);
+
+        // Deleting the link withdraws an offer.
+        cx.update_window(f.window, |_, window, cx| {
+            f.composer.update(cx, |c, cx| c.input.update(cx, |i, cx| i.set_value("", window, cx)));
+        })
+        .unwrap();
+        paste(LINK.into(), cx);
+        assert_eq!(offered(cx), 1);
+        cx.update_window(f.window, |_, window, cx| window.dispatch_action(Box::new(gpui_kit::component::input::Undo), cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(offered(cx), 0);
+
+        // Sending takes the offer with the draft.
+        paste(format!(" {LINK}"), cx);
+        assert_eq!(offered(cx), 1);
+        cx.update_window(f.window, |_, window, cx| f.composer.update(cx, |c, cx| c.submit(window, cx))).unwrap();
+        cx.run_until_parked();
+        assert_eq!((text(&f, cx), offered(cx)), (String::new(), 0));
+
+        // With the setting on, a paste comes in clean; the same link
+        // already in the draft (typed, or kept) stays as it is.
+        let state = cx.update(|cx| f.composer.read(cx).state.clone());
+        state.update(cx, |s, cx| s.set_toggle(crate::prefs::Toggle::RemoveTracking, true, cx));
+        cx.update_window(f.window, |_, window, cx| {
+            f.composer.update(cx, |c, cx| c.input.update(cx, |i, cx| i.set_value(format!("{LINK} "), window, cx)));
+        })
+        .unwrap();
+        cx.update_window(f.window, |_, _, cx| {
+            f.composer.update(cx, |c, cx| c.input.update(cx, |i, cx| i.select_range(LINK.len() + 1..LINK.len() + 1, cx)));
+        })
+        .unwrap();
+        paste(format!("{LINK} and https://youtu.be/abc?si=x&t=3"), cx);
+        assert_eq!(text(&f, cx), format!("{LINK} https://www.youtube.com/live/Zbyu9eYSESA and https://youtu.be/abc?t=3"));
+        assert_eq!(offered(cx), 0);
     }
 
     #[gpui_kit::test]

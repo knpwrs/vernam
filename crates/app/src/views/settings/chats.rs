@@ -1,7 +1,8 @@
 //! Desktop's Chats page: address book photos, keeping muted chats
 //! archived, link previews, emoticons, the text formatting popover, chat
 //! folders, and importing the phone's contacts. (Its skin tone and chat
-//! export aren't here.) "Keep deleted messages" is Vernam's own.
+//! export aren't here.) "Keep deleted messages" and "Remove tracking from
+//! pasted links" are Vernam's own.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
@@ -29,6 +30,7 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
     let emoji_state = state.clone();
     let formatting_state = state.clone();
     let spell_state = state.clone();
+    let tracking_state = state.clone();
     let keep_state = state.clone();
     let sync_state = state.clone();
     let pending = matches!(sync, ContactSync::Pending(_));
@@ -96,6 +98,19 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
                     false,
                     palette,
                     move |on, _, cx| formatting_state.update(cx, |s, cx| s.set_toggle(Toggle::TextFormatting, on, cx)),
+                ),
+                switch(
+                    "remove-tracking",
+                    "Remove tracking from pasted links",
+                    Some(
+                        "Pasted links lose tracking parameters such as utm_source and YouTube's si at once. \
+                         When this is off, you're asked first."
+                            .into(),
+                    ),
+                    prefs.on(Toggle::RemoveTracking),
+                    false,
+                    palette,
+                    move |on, _, cx| tracking_state.update(cx, |s, cx| s.set_toggle(Toggle::RemoveTracking, on, cx)),
                 ),
                 flag(
                     "link-previews",

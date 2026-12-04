@@ -137,10 +137,14 @@ pub enum Toggle {
     /// what the message said, marked as deleted (the backend reads it).
     /// Not Desktop's; off by default.
     KeepDeletedMessages,
+    /// "Remove tracking from pasted links": a pasted link loses its
+    /// tracking parameters at once, rather than the composer offering to
+    /// remove them. Not Desktop's; off by default.
+    RemoveTracking,
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 8] = [
+    pub const ALL: [Toggle; 9] = [
         Self::IncomingCalls,
         Self::CallSounds,
         Self::AlwaysRelayCalls,
@@ -149,6 +153,7 @@ impl Toggle {
         Self::TextFormatting,
         Self::SpellCheck,
         Self::KeepDeletedMessages,
+        Self::RemoveTracking,
     ];
 
     pub fn key(self) -> &'static str {
@@ -161,6 +166,7 @@ impl Toggle {
             Self::TextFormatting => "text_formatting",
             Self::SpellCheck => "spell_check",
             Self::KeepDeletedMessages => signal_backend::SETTING_KEEP_DELETED_MESSAGES,
+            Self::RemoveTracking => "remove_tracking",
         }
     }
 

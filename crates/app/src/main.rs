@@ -33,6 +33,7 @@ mod ringtone;
 mod state;
 mod sticker_image;
 mod theme;
+mod tracking;
 mod video;
 mod video_player;
 mod views;

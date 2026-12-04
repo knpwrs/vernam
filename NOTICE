@@ -75,6 +75,12 @@ Bundled data and assets:
     DBA Astigmatic (AOETI), Reserved Font Name "Parisienne"; Barlow
     Condensed (Medium), Copyright 2017 The Barlow Project Authors.
 
+Tracking parameters in pasted links are found with the clearurls crate
+(LGPL-3.0-only), Copyright jendrikw, https://github.com/jendrikw/clearurls,
+and the rules it embeds from ClearURLs (LGPL-3.0-only), Copyright the
+ClearURLs authors, https://gitlab.com/ClearURLs/rules. Both are linked
+unmodified; this program's own rules are in crates/app/src/tracking.rs.
+
 JPEG optimization uses mozjpeg (IJG, BSD-3-Clause and Zlib licenses):
   This software is based in part on the work of the Independent JPEG Group.
 

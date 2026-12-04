@@ -71,7 +71,8 @@ pub enum RichInputEvent {
     /// The text changed by an edit (typing, deleting, pasting, undo, or
     /// [`RichInput::replace`] and [`RichInput::insert`]); not by
     /// [`RichInput::set_value`] or [`RichInput::set_content`]. `restored`:
-    /// by undo or redo, which shouldn't set off typing's substitutions again.
+    /// by undo, redo or [`RichInput::replace_ranges`], which shouldn't set
+    /// off typing's substitutions.
     Change { restored: bool },
     Blur,
 }
@@ -443,6 +444,47 @@ impl RichInput {
         self.reveal = true;
         self.caret_moved(cx);
         cx.emit(RichInputEvent::Change { restored: false });
+        cx.notify();
+    }
+
+    /// Replaces each range (byte offsets, not overlapping) with its text as
+    /// one undo step, each new text taking the style of what it replaced.
+    /// The selection keeps its place in the text around it.
+    pub fn replace_ranges(&mut self, mut edits: Vec<(Range<usize>, String)>, cx: &mut Context<Self>) {
+        edits.retain(|(r, _)| r.start <= r.end && r.end <= self.text.len() && self.text.is_char_boundary(r.start) && self.text.is_char_boundary(r.end));
+        if edits.is_empty() {
+            return;
+        }
+        edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+        self.push_undo();
+        let moved = |at: usize, range: &Range<usize>, new: &str| {
+            if at >= range.end {
+                at - range.len() + new.len()
+            } else if at > range.start {
+                range.start + new.len()
+            } else {
+                at
+            }
+        };
+        let mut last_start = usize::MAX;
+        for (range, new) in &edits {
+            // Sorted from the end, so earlier offsets still hold.
+            if range.end > last_start {
+                continue;
+            }
+            last_start = range.start;
+            let style = self.styles.inherited(&self.text, range.clone());
+            self.styles.splice(range.clone(), new, style);
+            self.text.replace_range(range.clone(), new);
+            self.selected = moved(self.selected.start, range, new)..moved(self.selected.end, range, new);
+        }
+        self.marked = None;
+        self.pending = None;
+        self.goal_x = None;
+        self.reveal = true;
+        self.caret_moved(cx);
+        // Not typing: nothing at the caret is to be substituted.
+        cx.emit(RichInputEvent::Change { restored: true });
         cx.notify();
     }
 
