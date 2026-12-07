@@ -1,10 +1,17 @@
 //! Looping silent video (Signal's GIFs are MP4s) decoded into an animated
 //! image with the `ffmpeg` command-line tool. Frames are scaled to display
 //! size and capped in rate and length, so memory stays modest.
+//!
+//! The videos come from other people, and FFmpeg parses them as soon as a
+//! chat shows them. Desktop decodes video in Chromium's sandboxed renderer;
+//! here FFmpeg runs confined (`signal_sandbox`): it reads the one video,
+//! writes nothing, opens no connection, and hands back what it made through
+//! a pipe.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use gpui_kit::RenderImage;
@@ -14,26 +21,78 @@ const MAX_SECONDS: u32 = 15;
 const MAX_FPS: f32 = 30.;
 
 /// `ffmpeg`/`ffprobe`, also where Homebrew puts them (an app started from
-/// Finder doesn't get the shell's PATH).
-fn tool(name: &str) -> PathBuf {
-    ["/opt/homebrew/bin", "/usr/local/bin"]
+/// Finder doesn't get the shell's PATH), or else on the PATH (its absolute
+/// directories: never one relative to wherever the app runs from).
+fn tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
         .iter()
-        .map(|dir| Path::new(dir).join(name))
-        .find(|path| path.exists())
-        .unwrap_or_else(|| PathBuf::from(name))
+        .map(PathBuf::from)
+        .chain(std::env::split_paths(&path))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+/// `name` (ffmpeg or ffprobe), confined to reading `input`, and told to
+/// open local files only, in the containers Signal's videos come in (MP4
+/// and QuickTime, Matroska and WebM, Ogg, and GIF for GIFs sent as such),
+/// not whatever its probing guesses.
+fn confined(name: &str, input: &Path) -> anyhow::Result<Command> {
+    let program = tool(name).with_context(|| format!("{name} isn't installed (brew install ffmpeg)"))?;
+    let mut command = signal_sandbox::command(&program, &[input]).with_context(|| format!("couldn't confine {name}, so it didn't run"))?;
+    command.args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,ogg,gif"]);
+    Ok(command)
+}
+
+/// How long a run may take: a crafted file can make it wait without using
+/// the CPU time `signal_sandbox` caps.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// Runs `command` for its output, at most `max_bytes` of it (what it sends
+/// past that is cut off and the run stopped) and for at most `deadline` (a
+/// run past it is stopped and fails). Whether it was cut off, too.
+fn output_capped(mut command: Command, max_bytes: u64, deadline: Duration) -> anyhow::Result<(Vec<u8>, std::process::ExitStatus, bool)> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take().context("no output")?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.take(max_bytes).read_to_end(&mut out);
+        let _ = send.send((out, read));
+    });
+    let (result, late) = match receive.recv_timeout(deadline) {
+        Ok(result) => (result, false),
+        Err(_) => {
+            // It can't start other processes, so its pipe closes with it.
+            let _ = child.kill();
+            (receive.recv().context("reading its output")?, true)
+        }
+    };
+    let (out, read) = result;
+    let capped = out.len() as u64 >= max_bytes;
+    if capped || read.is_err() {
+        // It may still be writing; never wait on a blocked pipe.
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    if late {
+        bail!("stopped after {} seconds", deadline.as_secs_f32());
+    }
+    read?;
+    Ok((out, status, capped))
 }
 
 /// Width, height and frame rate of the first video stream.
 fn probe(path: &Path) -> anyhow::Result<(u32, u32, f32)> {
-    let output = Command::new(tool("ffprobe"))
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "csv=p=0"])
-        .arg(path)
-        .output()
-        .context("running ffprobe (install ffmpeg: brew install ffmpeg)")?;
-    if !output.status.success() {
-        bail!("ffprobe failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    let mut command = confined("ffprobe", path)?;
+    command.args(["-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "csv=p=0"]).arg(path);
+    // One line of three numbers.
+    let (out, status, _) = output_capped(command, 4096, DEADLINE).context("running ffprobe")?;
+    if !status.success() {
+        bail!("ffprobe failed: {status}");
     }
-    parse_probe(&String::from_utf8_lossy(&output.stdout))
+    parse_probe(&String::from_utf8_lossy(&out))
 }
 
 fn parse_probe(text: &str) -> anyhow::Result<(u32, u32, f32)> {
@@ -69,30 +128,17 @@ pub fn decode_loop(path: &Path, max_width: u32) -> anyhow::Result<RenderImage> {
     let (width, height, fps) = probe(path)?;
     let (w, h) = output_size(width, height, max_width);
     let fps = fps.min(MAX_FPS);
-    let mut child = Command::new(tool("ffmpeg"))
-        .args(["-v", "error", "-i"])
+    let mut command = confined("ffmpeg", path)?;
+    command
+        .arg("-i")
         .arg(path)
         .args(["-t", &MAX_SECONDS.to_string(), "-an"])
         .args(["-vf", &format!("fps={fps},scale={w}:{h}")])
         // gpui's images are BGRA, so ask for that directly.
-        .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("running ffmpeg (install ffmpeg: brew install ffmpeg)")?;
-    let mut raw = Vec::new();
+        .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-"]);
     // No more than the frames we asked for, whatever ffmpeg sends.
     let max_bytes = (w * h * 4) as u64 * (MAX_SECONDS as f32 * fps).ceil() as u64;
-    let mut stdout = child.stdout.take().context("no ffmpeg output")?;
-    let read = (&mut stdout).take(max_bytes).read_to_end(&mut raw);
-    drop(stdout);
-    let capped = raw.len() as u64 >= max_bytes;
-    if capped || read.is_err() {
-        // It may still be writing; never wait on a blocked pipe.
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    read?;
+    let (raw, status, capped) = output_capped(command, max_bytes, DEADLINE).context("running ffmpeg")?;
     // A decode that failed partway isn't a loop to show (a capped one, which
     // we stopped, is).
     if !capped && !status.success() {
@@ -120,28 +166,49 @@ pub fn poster(path: &Path) -> anyhow::Result<PathBuf> {
     if out.exists() {
         return Ok(out);
     }
-    // Made under another name, and renamed once whole: a run that dies
-    // partway leaves no poster to be reused.
-    let partial = path.with_extension("poster.partial.png");
-    let made = Command::new(tool("ffmpeg"))
-        .args(["-v", "error", "-y", "-i"])
+    // ffmpeg may write no file, so it sends the PNG through its output.
+    let mut command = confined("ffmpeg", path)?;
+    command
+        .arg("-i")
         .arg(path)
-        .args(["-frames:v", "1", "-vf", &format!("scale='min({MAX_POSTER_WIDTH},iw)':-2")])
-        .arg(&partial)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .context("running ffmpeg (install ffmpeg: brew install ffmpeg)")?;
-    if !made.success() || !partial.exists() {
-        let _ = std::fs::remove_file(&partial);
+        // At most MAX_POSTER_WIDTH wide and MAX_HEIGHT tall, its shape
+        // kept, and even sides of at least 2 (a 2 × 4000 video is 2 wide
+        // and as tall as it is).
+        .args(["-frames:v", "1", "-vf", &format!("scale=w='max(2,trunc(min({MAX_POSTER_WIDTH},min(iw,{MAX_HEIGHT}*iw/ih))/2)*2)':h='max(2,round(ow*ih/iw/2)*2)'")])
+        .args(["-c:v", "png", "-f", "image2pipe", "-"]);
+    let (png, made, capped) = output_capped(command, MAX_POSTER_BYTES, DEADLINE).context("running ffmpeg")?;
+    if !made.success() || capped {
         bail!("ffmpeg made no still: {made}");
     }
+    // The app decodes it, so it's checked to be the size asked for.
+    let Some((width, height)) = png_size(&png) else { bail!("ffmpeg's still isn't a PNG") };
+    if width > MAX_POSTER_WIDTH || width as u64 * height as u64 > MAX_POSTER_PIXELS {
+        bail!("ffmpeg's still is {width} × {height}");
+    }
+    // Written under another name, and renamed once whole: a write that
+    // dies partway leaves no poster to be reused.
+    let partial = path.with_extension("poster.partial.png");
+    std::fs::write(&partial, &png)?;
     std::fs::rename(&partial, &out)?;
     Ok(out)
 }
 
 /// A poster is shown at most this wide (Desktop's media width, at 2×).
 const MAX_POSTER_WIDTH: u32 = 600;
+/// A 600 × 1200 PNG is under 3 MB raw; anything past this isn't one.
+const MAX_POSTER_BYTES: u64 = 16 << 20;
+/// No poster has more pixels than one `MAX_POSTER_WIDTH` × `MAX_HEIGHT`
+/// (a very thin one is 2 wide and taller than that, but smaller).
+const MAX_POSTER_PIXELS: u64 = MAX_POSTER_WIDTH as u64 * MAX_HEIGHT as u64;
+
+/// A PNG's width and height, from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let number = |at: usize| png.get(at..at + 4).map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()));
+    Some((number(16)?, number(20)?))
+}
 
 #[cfg(test)]
 mod tests {
@@ -163,7 +230,7 @@ mod tests {
     fn decodes_a_generated_clip() {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("clip.mp4");
-        let made = Command::new(tool("ffmpeg"))
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
             .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=1", "-pix_fmt", "yuv420p"])
             .arg(&clip)
             .status();
@@ -181,7 +248,7 @@ mod tests {
     fn a_video_gets_a_poster_once() {
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("wide.mp4");
-        let made = Command::new(tool("ffmpeg"))
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
             .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=10:duration=1", "-pix_fmt", "yuv420p"])
             .arg(&clip)
             .status();
@@ -196,5 +263,86 @@ mod tests {
         let made_at = std::fs::metadata(&poster).unwrap().modified().unwrap();
         assert_eq!(super::poster(&clip).unwrap(), poster);
         assert_eq!(std::fs::metadata(&poster).unwrap().modified().unwrap(), made_at, "made once");
+    }
+
+    /// Needs ffmpeg installed.
+    #[test]
+    fn a_tall_video_gets_a_poster_no_taller_than_loops() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("tall.mp4");
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=100x4000:rate=10:duration=1", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not available; skipping");
+            return;
+        }
+        let size = image::image_dimensions(poster(&clip).unwrap()).unwrap();
+        assert_eq!(size, (30, 1200));
+        // Thinner than 600:1200 can shrink to: 2 wide, as tall as it is.
+        let thin = dir.path().join("thin.mp4");
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=2x4000:rate=10:duration=1", "-pix_fmt", "yuv420p"])
+            .arg(&thin)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(image::image_dimensions(poster(&thin).unwrap()).unwrap(), (2, 4000));
+    }
+
+    /// Needs ffmpeg (with VP8) installed.
+    #[test]
+    fn an_ogg_video_gets_a_poster() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.ogv");
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1", "-c:v", "libvpx"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg with VP8 not available; skipping");
+            return;
+        }
+        assert_eq!(image::image_dimensions(poster(&clip).unwrap()).unwrap(), (64, 48));
+    }
+
+    #[test]
+    fn a_run_past_its_deadline_is_stopped() {
+        let mut sleep = Command::new("/bin/sleep");
+        sleep.arg("30");
+        let started = std::time::Instant::now();
+        let error = output_capped(sleep, 16, Duration::from_millis(200)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "not waited out");
+        assert!(error.to_string().contains("stopped after"), "{error}");
+    }
+
+    #[test]
+    fn a_png_tells_its_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend(600u32.to_be_bytes());
+        png.extend(1200u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((600, 1200)));
+        assert_eq!(png_size(&png[..20]), None, "cut short");
+        assert_eq!(png_size(b"GIF89a"), None);
+    }
+
+    /// Needs ffmpeg installed. Only Signal's containers are opened, however
+    /// the file is named.
+    #[test]
+    fn a_video_in_another_container_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let made = Command::new(tool("ffmpeg").unwrap_or_default())
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1", "-f", "avi"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not available; skipping");
+            return;
+        }
+        assert!(poster(&clip).is_err());
+        assert!(decode_loop(&clip, 64).is_err());
+        assert!(!dir.path().join("clip.poster.png").exists() && !dir.path().join("clip.poster.partial.png").exists());
     }
 }

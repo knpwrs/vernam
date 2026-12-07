@@ -9762,6 +9762,7 @@ dependencies = [
  "serde_json",
  "signal-backend",
  "signal-emoji",
+ "signal-sandbox",
  "signal-store",
  "tempfile",
  "tracing",

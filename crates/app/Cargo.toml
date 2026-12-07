@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 signal-backend.workspace = true
+# FFmpeg runs confined on received videos.
+signal-sandbox.workspace = true
 signal-emoji.workspace = true
 signal-store.workspace = true
 gpui-kit.workspace = true

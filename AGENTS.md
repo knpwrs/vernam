@@ -52,6 +52,7 @@ The app runs for weeks, so anything that only grows is a leak, however slowly it
 - The user's real account runs from `target/release/Vernam.app` (`Ziggy.app` until the user rebuilds after the rename). Don't kill it, don't build release over it, and don't touch its data directory (`~/Library/Application Support/io.github.knpwrs.Vernam`, before that `io.github.knpwrs.Ziggy` and `org.signal-gpui.Signal-GPUI`) except to read logs or databases when asked. Opening a database needs the Keychain key, which prompts the user. Any `vernam` run without `SIGNAL_GPUI_DATA_DIR`, debug included, is also the real account, and the first one moves the newest former name's data directory to Vernam's (`former_name.rs`).
 - Screenshot only windows of a process you started (match by PID). Never send synthetic input. A window on another Space doesn't draw; wait for it rather than activating it.
 - Don't ship Signal's Giphy key.
+- A program from outside the app (FFmpeg) runs on received files only through `signal_sandbox::command`, which lets it read those files and nothing of the user's besides, write nothing and open no connection; it hands back what it made through a pipe. Run nothing on them unconfined.
 
 ## Testing and screenshots
 
