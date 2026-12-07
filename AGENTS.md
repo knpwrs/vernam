@@ -6,7 +6,7 @@ Lessons from building this client and from its code reviews. README.md covers wh
 
 ## Signal Desktop is the reference
 
-Parity with Signal Desktop is a goal: Vernam should look and behave as Desktop does, down to details like what an avatar shows while its photo loads. Deviate only on purpose, and say so in a comment where the code differs, with the reason, so the next parity check doesn't undo it.
+Parity with Signal Desktop is a goal: Vernam should look and behave as Desktop does, down to details like what an avatar shows while its photo loads. Deviate only on purpose, and say so in a comment where the code differs, with the reason, so the next parity check doesn't undo it. Where Vernam already does what Desktop does, the question is settled: a review finding or design question that would make it differ isn't one to ask, unless such a comment marks the spot as an exception. Ask only where Desktop has no answer, such as running several accounts at once.
 
 When behavior is in question (what a read sync marks, how a reaction finds its target, what a backup field means), read Signal Desktop's source and do what it does. Cite the file in a comment (`ts/util/safetyNumber`, `ts/messageModifiers/ReadSyncs`). `.signal-desktop-hash` names the last Desktop commit Vernam has been checked against; the `desktop-parity` skill (`.claude/skills/desktop-parity`) catches up from there and moves it forward. Guessing from the protocol alone produced most of the real-account bugs:
 
@@ -25,7 +25,7 @@ The app runs every account at once, each with its own backend thread, database, 
 - `remote_config::current()` is the backend thread's own account's config (a thread-local the backend installs). The interface reads `AppState::remote_config()`, never a global, and functions it calls take the config.
 - One notification center serves every account: `AccountNotifier` prefixes ids and threads with the account, and the Dock's badge adds them up.
 - Theme and zoom are account settings; only the shown account's apply (`AppState::shown`). `window_active` means the window is in front *and* shows that account, which is what reading chats and suppressing notifications need.
-- Calls: `CallLines` tells each backend whether another account is in a call, so it answers "busy".
+- Calls: `CallLines` tells each backend whether another account is in a call, so it answers "busy". A voice message recording in any account keeps every account from starting a call (`VoiceRecordings`), since they share the microphone.
 
 ## Database
 
@@ -65,7 +65,7 @@ The app runs for weeks, so anything that only grows is a leak, however slowly it
 
 - **Before committing, review and fix in a loop, at most five rounds.** Review a whole change once it's done and its tests pass, not each small step, and split it into atomic commits afterwards by staging hunks. Each round:
   1. A fresh `general-purpose` subagent (a new one each round, so it reads the code fresh) runs `/code-review high --max-findings default` over the whole change (the working tree, or `<base>...HEAD` plus the working tree if part of it is already committed), plus `/security-review` in round 1 when the change touches crypto, keys, the Keychain, untrusted input (incoming messages, backups, attachments, file paths), SQL built from data, or dependencies. It only reports: no edits, commits or comments. Don't review the same diff yourself meanwhile.
-  2. Judge each finding against the code, and keep a ledger of every finding judged (location, gist, verdict, round). One that matches a ledger entry, even reworded or moved, is a repeat: don't reopen it unless its fix demonstrably didn't work. Fix correctness bugs, real vulnerabilities, missed edge cases and missing tests, and in round 1 also cheap, clear improvements. Skip false positives, out-of-scope suggestions and, after round 1, cleanup, simplification and efficiency suggestions, each with a stated reason. Collect anything that changes the design or scope and ask about it once, at the end.
+  2. Judge each finding against the code, and keep a ledger of every finding judged (location, gist, verdict, round). One that matches a ledger entry, even reworded or moved, is a repeat: don't reopen it unless its fix demonstrably didn't work. Fix correctness bugs, real vulnerabilities, missed edge cases and missing tests, and in round 1 also cheap, clear improvements. Skip false positives, out-of-scope suggestions and, after round 1, cleanup, simplification and efficiency suggestions, each with a stated reason. Collect anything that changes the design or scope and ask about it once, at the end; a finding that would only move Vernam away from Desktop is skipped, not asked (see "Signal Desktop is the reference").
   3. From round 2, this overrides step 2 for code the loop itself wrote: a finding there is worth fixing only if it's a correctness bug or a real vulnerability, not a missed edge case or a missing test.
   4. Stop when nothing new is worth fixing. `/code-review` always finds something, so a round of repeats and skips is a clean round, not a reason to go again. Otherwise fix, run the tests for what changed (and check runtime changes in the demo), and start the next round.
 - Don't run `cargo fmt`: the code isn't rustfmt-formatted, and it rewrites nearly every file in the crate.
