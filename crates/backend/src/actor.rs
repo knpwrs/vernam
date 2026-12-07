@@ -4084,6 +4084,7 @@ impl Actor {
         // Ours stays view-once until it's sent.
         if message.view_once == Some(signal_store::ViewOnce::Ready) {
             data.is_view_once = Some(true);
+            mapping::require_view_once_version(&mut data);
         }
         self.enqueue_with_media(conversation, message_id, data, timestamp, &message.attachments, message.link_preview.as_ref());
     }
@@ -4670,6 +4671,10 @@ impl Actor {
             is_view_once: view_once.map(|_| true),
             ..Default::default()
         };
+        let mut data = data;
+        if view_once.is_some() {
+            mapping::require_view_once_version(&mut data);
+        }
         Some((id, data, timestamp as u64))
     }
 

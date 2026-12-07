@@ -1207,7 +1207,9 @@ impl<S: Store> Manager<S, Registered> {
             }
             ContentBody::DataMessage(message) => {
                 message.profile_key.get_or_insert(profile_key);
-                message.required_protocol_version = Some(0);
+                // signal-gpui: keep a version the caller asked for (polls,
+                // view-once) rather than overwriting it with 0.
+                message.required_protocol_version.get_or_insert(0);
             }
             _ => {}
         }
@@ -1264,7 +1266,9 @@ impl<S: Store> Manager<S, Registered> {
             message
                 .profile_key
                 .get_or_insert(self.state.data.profile_key().get_bytes().to_vec());
-            message.required_protocol_version = Some(0);
+            // signal-gpui: keep a version the caller asked for (polls,
+            // view-once) rather than overwriting it with 0.
+            message.required_protocol_version.get_or_insert(0);
         }
 
         ensure_data_message_timestamp(&mut content_body, timestamp);

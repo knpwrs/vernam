@@ -287,6 +287,14 @@ pub fn message_request_sync(
     }
 }
 
+/// Marks a view-once message as needing `VIEW_ONCE_VIDEO` (3) or later, as
+/// Desktop's `SendMessage.preload.ts` does from commit ef055c4, keeping a
+/// higher version already asked for (a poll's).
+pub fn require_view_once_version(data: &mut DataMessage) {
+    let view_once = data_message::ProtocolVersion::ViewOnceVideo as u32;
+    data.required_protocol_version = Some(data.required_protocol_version.unwrap_or(0).max(view_once));
+}
+
 /// An attachment pointer as its protobuf bytes, to keep an early edit.
 mod pointer_bytes {
     use prost::Message as _;

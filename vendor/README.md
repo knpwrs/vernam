@@ -94,6 +94,10 @@ Changes:
   opening an envelope, updating a group, downloading synced contacts or
   saving a message takes a quarter second or more (`log_if_slow`), to find
   what holds up catching up on the server's queue.
+- `src/manager/registered.rs`: `send_message` keeps a DataMessage's
+  `requiredProtocolVersion` when the caller set one (a poll's `POLLS`, a
+  view-once message's `VIEW_ONCE_VIDEO`) and fills in 0 only when it's
+  unset. Upstream always wrote 0 over it.
 
 ## libsignal-service
 
