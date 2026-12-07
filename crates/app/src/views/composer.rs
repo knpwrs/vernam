@@ -331,6 +331,7 @@ impl Composer {
                 }
                 // A recording left unsent when the chat closes is dropped.
                 if let Some(recording) = this.recording.take() {
+                    this.state.update(cx, |state, _| state.recording_voice = false);
                     drop(this._recording_poll.take());
                     let path = recording.path.clone();
                     drop(recording);
@@ -889,6 +890,7 @@ impl Composer {
         self.state.read(cx).pause_audio();
         self.stop_typing(cx);
         self.recording = Some(Recording::new(path, recorder));
+        self.state.update(cx, |state, _| state.recording_voice = true);
         window.push_notification(Notification::new().message("Voice messages are limited to one hour."), cx);
         window.focus(&self.recording_focus, cx);
         self._recording_poll = Some(cx.spawn_in(window, async move |this, cx| {
@@ -942,6 +944,7 @@ impl Composer {
     fn end_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Recording> {
         use gpui_kit::component::WindowExt as _;
         let mut recording = self.recording.take()?;
+        self.state.update(cx, |state, _| state.recording_voice = false);
         // Stopped at the limit: its dialog is open, and is answered now.
         if recording.stopped && recording.elapsed() >= crate::recorder::MAX_SECONDS {
             window.close_all_dialogs(cx);
@@ -966,6 +969,9 @@ impl Composer {
     /// Shows the stopped recording as a draft, decoding its waveform.
     fn enter_draft(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.recording.as_ref().map(|r| r.path.clone()) else { return };
+        // A draft isn't recording: calls can start again (Desktop's
+        // `getIsRecording` is false once the draft is saved).
+        self.state.update(cx, |state, _| state.recording_voice = false);
         self.voice_draft = Some(VoiceDraft { wave: None, player: None, _poll: None });
         cx.spawn(async move |this, cx| {
             let wave = cx.background_executor().spawn(async move { crate::audio::waveform(&path).ok() }).await;

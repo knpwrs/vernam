@@ -429,6 +429,9 @@ pub struct AppState {
     pub call: Option<signal_backend::CallUpdate>,
     /// Desktop's call lobby, before calling.
     pub lobby: Option<CallLobby>,
+    /// A composer is recording a voice message: calls don't start
+    /// meanwhile (Desktop's `startCallingLobby`, commit acdfc77).
+    pub recording_voice: bool,
     /// Call links we made or used, newest first.
     pub call_links: Vec<signal_store::CallLink>,
     /// Our microphone and camera in the call.
@@ -639,6 +642,7 @@ impl AppState {
             kt_onboarding_seen: false,
             call: None,
             lobby: None,
+            recording_voice: false,
             call_links: Vec::new(),
             call_audio: true,
             call_video: false,
@@ -3167,6 +3171,10 @@ impl AppState {
     /// Desktop's call buttons: the lobby first, camera on for a video call.
     pub fn open_call_lobby(&mut self, conversation: ConversationId, video: bool, cx: &mut Context<Self>) {
         if self.call.is_some() || self.lobby.is_some() {
+            return;
+        }
+        if self.recording_voice {
+            tracing::warn!("not opening the call lobby: a voice message is recording");
             return;
         }
         if conversation.as_group().is_some() || conversation.as_call_link().is_some() {

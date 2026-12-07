@@ -1618,6 +1618,28 @@ mod tests {
         backend.shutdown();
     }
 
+    #[gpui_kit::test]
+    fn no_call_starts_while_a_voice_message_records(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() };
+        let (backend, _events) = Backend::start(config).unwrap();
+        let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
+        let maya = ConversationId("d:00000000-0000-4000-8000-00000000a11c".into());
+        // Desktop's `startCallingLobby` ignores it (commit acdfc77).
+        state.update(cx, |s, cx| {
+            s.recording_voice = true;
+            s.open_call_lobby(maya.clone(), false, cx);
+        });
+        assert!(state.read_with(cx, |s, _| s.lobby.is_none()));
+        state.update(cx, |s, cx| {
+            s.recording_voice = false;
+            s.open_call_lobby(maya, false, cx);
+        });
+        assert!(state.read_with(cx, |s, _| s.lobby.is_some()));
+        backend.shutdown();
+    }
+
     #[test]
     fn lobby_names_read_like_desktop() {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
