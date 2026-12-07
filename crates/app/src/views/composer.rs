@@ -2260,7 +2260,8 @@ fn confirm_safety_changes(
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name.clone()))
+                            // Two lines, then an ellipsis, as Desktop (commit 3b197ac).
+                            .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().text_sm().child(name.clone()))
                             .child(
                                 Button::new(SharedString::from(format!("view-safety-{sid}"))).label("View").ghost().on_click(
                                     move |_, window, cx| {
