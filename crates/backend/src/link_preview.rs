@@ -69,7 +69,9 @@ fn is_domain_excluded(url: &Url) -> bool {
         .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
-/// Desktop's `isLinkSneaky`, where "maybe" also counts.
+/// Desktop's `isLinkSneaky`. Its path check, which called a path with
+/// characters outside plain URI ones (`/aquí`) "maybe" sneaky, went in
+/// commit 0f4dab5, so such links preview now.
 fn is_sneaky(href: &str, url: &Url) -> bool {
     if href.len() > MAX_HREF_LENGTH || href.chars().any(|c| ('\u{2500}'..='\u{25FF}').contains(&c)) {
         return true;
@@ -91,13 +93,7 @@ fn is_sneaky(href: &str, url: &Url) -> bool {
     let letters: String = unicode.chars().filter(|c| *c != '.').collect();
     let has_ascii = letters.chars().any(|c| (' '..='\u{7f}').contains(&c));
     let has_other = letters.chars().any(|c| !(' '..='\u{7f}').contains(&c));
-    if has_ascii && has_other {
-        return true;
-    }
-    // The path and fragment, as written, must be plain URI characters.
-    let after_scheme = href.find("://").map_or(0, |i| i + 3);
-    let path = href[after_scheme..].find('/').map_or("", |i| &href[after_scheme + i..]);
-    !path.chars().all(|c| c.is_ascii_alphanumeric() || "%:/?#[]@!$&'()*+,;=-._~".contains(c))
+    has_ascii && has_other
 }
 
 /// Links in a message, as written (what a preview's URL must match).
@@ -421,6 +417,8 @@ mod tests {
     fn previewable_links_follow_desktop() {
         assert!(should_preview("https://signal.org/blog/"));
         assert!(should_preview("https://x.com/NamorPB/status/2110369560763470007"));
+        // Any characters in the path (Desktop commit 0f4dab5).
+        assert!(should_preview("https://es.wikipedia.org/wiki/Aquí"));
         for href in [
             "http://signal.org/",                 // not https
             "https://localhost/a",                // excluded
@@ -430,7 +428,6 @@ mod tests {
             "https://127.0.0.1/",                 // IP address
             "https://signal/",                    // one label
             "https://xn--sgnal-m3a.org/",         // mixes scripts (sıgnal)
-            "https://signal.org/a b",             // unusual path characters
             "https://signal.org/\u{2500}",        // box drawing
         ] {
             assert!(!should_preview(href), "{href}");
