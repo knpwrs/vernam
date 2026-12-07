@@ -31,6 +31,9 @@ use crate::shortcuts::timeline;
 const PAGE: u32 = 60;
 /// Consecutive messages from one author within this window are grouped.
 const GROUP_WINDOW_MS: i64 = 3 * 60 * 1000;
+/// How near the bottom (in points) counts as at it, for reading the newest
+/// message (Desktop's `AT_BOTTOM_THRESHOLD`, `Timeline.dom.tsx`).
+const AT_BOTTOM_THRESHOLD: f32 = 15.;
 /// The reactions viewer's size (Desktop's `ReactionViewer`: fixed, the
 /// list scrolling).
 const REACTION_VIEWER_WIDTH: f32 = 320.;
@@ -1110,7 +1113,8 @@ impl ConversationView {
     /// measured (a message that just came), and so said yes while scrolled
     /// up.
     fn at_end(&self) -> bool {
-        !self.has_newer && (self.list.is_following_tail() || self.messages.is_empty() || self.newest_in_view())
+        !self.has_newer
+            && (self.list.is_following_tail() || self.messages.is_empty() || self.newest_in_view() || self.newest_near_bottom())
     }
 
     /// The bottom of the last loaded message is on screen, as of the list's
@@ -1122,6 +1126,19 @@ impl ConversationView {
         self.list
             .bounds_for_item(last)
             .is_some_and(|row| row.bottom() <= self.list.viewport_bounds().bottom() + px(1.))
+    }
+
+    /// The newest loaded message is partly on screen with its bottom at
+    /// most 15 points below the list's (Desktop's `AT_BOTTOM_THRESHOLD`):
+    /// near enough the bottom that Desktop reads it (`Timeline.dom.tsx`,
+    /// commit bb17880). Desktop hides its scroll-down button there too;
+    /// ours still shows until the newest message's bottom is in view.
+    fn newest_near_bottom(&self) -> bool {
+        let Some(last) = self.messages.len().checked_sub(1) else { return false };
+        let viewport = self.list.viewport_bounds();
+        self.list
+            .bounds_for_item(last)
+            .is_some_and(|row| row.top() < viewport.bottom() && row.bottom() <= viewport.bottom() + px(AT_BOTTOM_THRESHOLD))
     }
 
     /// Where the list is, as of its last layout: its scroll top, rows,
@@ -1180,7 +1197,8 @@ impl ConversationView {
                 self.load_newer(cx);
             }
         }
-        if self.newest_in_view() && !self.has_newer {
+        // Not `at_end`, which is true before the first page loads.
+        if (self.newest_in_view() || self.newest_near_bottom()) && !self.has_newer {
             self.caught_up(cx);
         }
         if scrolled {
@@ -6991,6 +7009,33 @@ mod tests {
         assert_eq!(unread(&backend), 0);
         assert_eq!(view.read_with(&cx, |v, _| v.unseen), 0);
 
+        // Near the bottom, within Desktop's 15 points, the newest message is
+        // read with its bottom still off screen (Desktop commit bb17880);
+        // farther up it isn't.
+        scroll_up_and_arrive(&mut cx, chrono::Utc::now().timestamp_millis() + 6);
+        let below = |v: &ConversationView| {
+            let last = v.messages.len() - 1;
+            v.list.bounds_for_item(last).map(|row| row.bottom() - v.list.viewport_bounds().bottom())
+        };
+        for _ in 0..50 {
+            if view.read_with(&cx, |v, _| below(v)).is_some() {
+                break;
+            }
+            view.update(&mut cx, |v, _| v.list.scroll_by(px(100.)));
+            settle(&mut cx);
+        }
+        let gap = view.read_with(&cx, |v, _| below(v)).expect("newest message laid out");
+        view.update(&mut cx, |v, _| v.list.scroll_by(gap - px(40.)));
+        settle(&mut cx);
+        let gap = view.read_with(&cx, |v, _| below(v)).unwrap();
+        assert!(gap > px(30.) && gap < px(50.), "{gap:?} below");
+        assert_eq!(unread(&backend), 1, "40 points up: not near the bottom");
+        view.update(&mut cx, |v, _| v.list.scroll_by(px(30.)));
+        settle(&mut cx);
+        assert!(!view.read_with(&cx, |v, _| v.newest_in_view()), "its bottom still off screen");
+        assert_eq!(unread(&backend), 0, "10 points up: near the bottom");
+        assert_eq!(view.read_with(&cx, |v, _| v.unseen), 0);
+
         // And dragging the scrollbar to the bottom: the list doesn't call its
         // scroll handler for that either. Moved through its handle as a drag
         // does (a headless drag doesn't reach the hover-shown scrollbar).
@@ -7018,19 +7063,20 @@ mod tests {
         assert_eq!(unread(&backend), 2);
         assert_eq!(view.read_with(&cx, |v, _| v.unseen), 2);
         // Jumping to the newest (as from a search result) lands with a
-        // little above it, which in this short window cuts off its bottom:
-        // not read yet. A taller window shows it whole, which reads them.
+        // little above it, which in this short window cuts off its bottom,
+        // but by less than Desktop's 15 points: near enough the bottom to
+        // read them (Desktop commit bb17880).
         let newest = view.read_with(&cx, |v, _| v.messages.last().unwrap().id);
         view.update(&mut cx, |v, cx| v.load_around(newest, cx));
         settle(&mut cx);
         assert!(!view.read_with(&cx, |v, _| v.has_newer));
-        assert_eq!(unread(&backend), 2);
-        assert_eq!(view.read_with(&cx, |v, _| v.unseen), 2);
+        let gap = view.read_with(&cx, |v, _| below(v)).unwrap();
+        assert!(gap > px(1.) && gap <= px(AT_BOTTOM_THRESHOLD), "{gap:?} cut off");
+        assert_eq!(unread(&backend), 0);
+        assert_eq!(view.read_with(&cx, |v, _| v.unseen), 0);
         cx.simulate_resize(size(px(900.), px(600.)));
         settle(&mut cx);
         assert!(view.read_with(&cx, |v, _| v.newest_in_view()), "shown whole");
-        assert_eq!(unread(&backend), 0);
-        assert_eq!(view.read_with(&cx, |v, _| v.unseen), 0);
         // Down at the end, the list follows it again (the typing bubble,
         // an image loading), though the jump stopped it.
         assert!(view.read_with(&cx, |v, _| v.list.is_following_tail()), "following");
