@@ -5201,6 +5201,8 @@ impl Actor {
                             self.poll_reached(&manager, id, &delivery.reached).await;
                             let status = self.record_delivery(&conversation, id, &delivery).await;
                             self.finish_send(&conversation, id, timestamp, status).await;
+                            // Receipts kept while it was sent (as `deliver`).
+                            self.apply_early_for(&manager, None, timestamp as i64).await;
                         }
                         None => {
                             self.report(&conversation, &delivery);
@@ -5335,7 +5337,7 @@ impl Actor {
     }
 
     async fn deliver(
-        &self,
+        self: &Rc<Self>,
         manager: &mut SignalManager,
         conversation: &ConversationId,
         body: ContentBody,
@@ -5344,7 +5346,12 @@ impl Actor {
     ) -> DeliveryStatus {
         let only = self.resend_only.borrow_mut().remove(&message);
         let delivery = self.deliver_to(manager, conversation, body, timestamp, only.as_deref()).await;
-        self.record_delivery(conversation, message, &delivery).await
+        let status = self.record_delivery(conversation, message, &delivery).await;
+        // Receipts that came while it was being sent were kept; with its
+        // states recorded they apply now (Desktop's `processEarlyReceipts`
+        // after a send, commit 5806b30).
+        self.apply_early_for(manager, None, timestamp as i64).await;
+        status
     }
 
     /// Keeps how a send of our message `id` went for each recipient

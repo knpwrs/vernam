@@ -3001,6 +3001,16 @@ async fn send_states_move_forward_and_set_the_bubble() {
     db.update_status(&conv("d:x"), 200, DeliveryStatus::Sent).await.unwrap();
     assert_eq!(db.apply_receipt_from("x", 200, SendStatus::Viewed, 210).await.unwrap(), [(conv("d:x"), old)]);
     assert_eq!(db.message(old).await.unwrap().unwrap().status, DeliveryStatus::Read);
+    // One still being sent has no states yet: the receipt waits (the
+    // backend keeps it), as the send's states would undo it (Desktop
+    // commit 5806b30). Once they're in, it applies.
+    let sending = db.insert_message(&outgoing("d:y", 300, "sending")).await.unwrap();
+    assert_eq!(db.message(sending).await.unwrap().unwrap().status, DeliveryStatus::Sending);
+    assert!(db.apply_receipt_from("y", 300, SendStatus::Delivered, 305).await.unwrap().is_empty());
+    assert_eq!(db.message(sending).await.unwrap().unwrap().status, DeliveryStatus::Sending);
+    db.record_send_states(sending, &[("y".into(), SendStatus::Sent, None)], 310).await.unwrap();
+    assert_eq!(db.apply_receipt_from("y", 300, SendStatus::Delivered, 305).await.unwrap(), [(conv("d:y"), sending)]);
+    assert_eq!(db.message(sending).await.unwrap().unwrap().status, DeliveryStatus::Delivered);
     // Deleting the message drops its states.
     db.remove_message(id).await.unwrap();
     assert!(db.send_states(id).await.unwrap().is_empty());

@@ -68,6 +68,15 @@ impl Actor {
         let outcome = self.modify_once(manager, &action).await;
         if outcome == Outcome::Missing {
             self.keep_early(&action).await;
+            // A receipt left while its message was being sent: if the
+            // send finished before it was kept, the send's replay missed
+            // it, so it's applied now.
+            if let Action::Receipt { sent_at, .. } = &action
+                && let [sent_at] = sent_at.as_slice()
+                && let Ok(Some(false)) = self.db.sending_without_states(*sent_at).await
+            {
+                self.apply_early_for(manager, None, *sent_at).await;
+            }
         }
         outcome
     }
@@ -404,9 +413,19 @@ impl Actor {
                     DeliveryStatus::Viewed => SendStatus::Viewed,
                     _ => SendStatus::Delivered,
                 };
-                self.db.apply_receipt_from(sender, sent_at, status, now_millis()).await
+                match self.db.apply_receipt_noting_sending(sender, sent_at, status, now_millis()).await {
+                    // Left while it's being sent: kept, and applied once
+                    // the send's states are in (`modify`, `deliver`).
+                    Ok((changed, true)) if changed.is_empty() => return Outcome::Missing,
+                    applied => applied.map(|(changed, _)| changed),
+                }
             }
-            None => self.db.update_status_by_sent_at(sent_at, status).await,
+            // One from before receipts named their sender waits, too,
+            // for a message being sent.
+            None => match self.db.sending_without_states(sent_at).await {
+                Ok(Some(true)) => return Outcome::Missing,
+                _ => self.db.update_status_by_sent_at(sent_at, status).await,
+            },
         };
         match applied {
             Ok(changed) if !changed.is_empty() => {
@@ -415,8 +434,10 @@ impl Actor {
                 }
                 Outcome::Applied
             }
-            // Nothing changed: already that far along, or not here yet.
+            // Nothing changed: already that far along, not here yet, or
+            // still being sent (applied once it is, `deliver`).
             Ok(_) => match self.db.find_message_any(None, sent_at).await {
+                Ok(Some(message)) if message.status == DeliveryStatus::Sending => Outcome::Missing,
                 Ok(Some(_)) => Outcome::Refused,
                 Ok(None) => Outcome::Missing,
                 Err(error) => {

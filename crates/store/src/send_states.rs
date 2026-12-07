@@ -180,9 +180,26 @@ impl AppDb {
     /// `sender` got our messages sent at `sent_at` (an edit's time names
     /// its message too). Their state moves on, and the bubble's status
     /// with it; a message we have no states for (older ones) takes the
-    /// receipt's status as before, forward only. Returns the messages
-    /// that changed.
+    /// receipt's status as before, forward only, unless it's still being
+    /// sent: its states come once the send ends, and would undo the
+    /// receipt, so it's left for the caller to keep and apply then
+    /// (Desktop's `processEarlyReceipts`, commit 5806b30). Returns the
+    /// messages that changed.
     pub async fn apply_receipt_from(&self, sender: &str, sent_at: i64, status: SendStatus, at: i64) -> Result<Vec<(ConversationId, i64)>> {
+        Ok(self.apply_receipt_noting_sending(sender, sent_at, status, at).await?.0)
+    }
+
+    /// [`AppDb::apply_receipt_from`], also saying whether a message was
+    /// left because it's still being sent, judged in the same transaction
+    /// (the send can end as soon as it commits).
+    pub async fn apply_receipt_noting_sending(
+        &self,
+        sender: &str,
+        sent_at: i64,
+        status: SendStatus,
+        at: i64,
+    ) -> Result<(Vec<(ConversationId, i64)>, bool)> {
+        let mut sending_skipped = false;
         let mut tx = self.write().await?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             // A deleted message's states are its delete's, which receipts
@@ -203,6 +220,11 @@ impl AppDb {
                 .fetch_optional(&mut *tx)
                 .await?;
             if any.is_none() {
+                let sending: i64 = row.try_get("status")?;
+                if sending == status_to_i64(DeliveryStatus::Sending) {
+                    sending_skipped = true;
+                    continue;
+                }
                 // The legacy forward-only rule (`update_status_by_sent_at`).
                 let legacy = match status {
                     SendStatus::Delivered => DeliveryStatus::Delivered,
@@ -243,7 +265,25 @@ impl AppDb {
             changed.push((conversation, id));
         }
         tx.commit().await?;
-        Ok(changed)
+        Ok((changed, sending_skipped))
+    }
+
+    /// Whether an outgoing message sent at `sent_at` is still being sent
+    /// with no send states yet (the receipts [`AppDb::apply_receipt_from`]
+    /// leaves); `None` when there's no such message at all.
+    pub async fn sending_without_states(&self, sent_at: i64) -> Result<Option<bool>> {
+        let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT status, (SELECT 1 FROM message_send_states s WHERE s.message_id = messages.id LIMIT 1) \
+             FROM messages WHERE direction = 1 AND deleted = 0 AND {}",
+            sent_at_matches("''", "?1")
+        )))
+        .bind(sent_at)
+        .fetch_all(&self.pool)
+        .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(rows.iter().any(|(status, states)| states.is_none() && *status == status_to_i64(DeliveryStatus::Sending))))
     }
 
     /// A delete for everyone of message `id` (already deleted) is going
