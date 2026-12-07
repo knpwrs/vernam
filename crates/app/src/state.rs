@@ -82,6 +82,32 @@ const DRAIN_RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 /// How long a saved setting's value outlasts reloads that don't read it back.
 const PENDING_PREF_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The voice messages recording in any account, by file. While one
+/// records, no account starts a call (Desktop's `startCallingLobby`,
+/// commit acdfc77). Desktop has one account; ours share one microphone,
+/// so the shown account's recording holds every account's calls (an
+/// account that's hidden keeps its recording as a draft instead).
+#[derive(Default)]
+pub struct VoiceRecordings(std::collections::HashSet<std::path::PathBuf>);
+
+impl gpui_kit::Global for VoiceRecordings {}
+
+/// Notes that the recording at `path` started or ended (or became a
+/// draft); noting either twice changes nothing.
+pub fn note_recording(path: &std::path::Path, recording: bool, cx: &mut gpui_kit::App) {
+    let recordings = &mut cx.default_global::<VoiceRecordings>().0;
+    if recording {
+        recordings.insert(path.to_owned());
+    } else {
+        recordings.remove(path);
+    }
+}
+
+/// Whether a voice message records in any account.
+pub fn recording_voice(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<VoiceRecordings>().is_some_and(|recordings| !recordings.0.is_empty())
+}
+
 /// Desktop's lobby: the camera preview and toggles before a call starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallLobby {
@@ -429,9 +455,6 @@ pub struct AppState {
     pub call: Option<signal_backend::CallUpdate>,
     /// Desktop's call lobby, before calling.
     pub lobby: Option<CallLobby>,
-    /// A composer is recording a voice message: calls don't start
-    /// meanwhile (Desktop's `startCallingLobby`, commit acdfc77).
-    pub recording_voice: bool,
     /// Call links we made or used, newest first.
     pub call_links: Vec<signal_store::CallLink>,
     /// Our microphone and camera in the call.
@@ -642,7 +665,6 @@ impl AppState {
             kt_onboarding_seen: false,
             call: None,
             lobby: None,
-            recording_voice: false,
             call_links: Vec::new(),
             call_audio: true,
             call_video: false,
@@ -3199,7 +3221,7 @@ impl AppState {
         if self.call.is_some() || self.lobby.is_some() {
             return;
         }
-        if self.recording_voice {
+        if recording_voice(cx) {
             tracing::warn!("not opening the call lobby: a voice message is recording");
             return;
         }

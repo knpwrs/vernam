@@ -331,7 +331,7 @@ impl Composer {
                 }
                 // A recording left unsent when the chat closes is dropped.
                 if let Some(recording) = this.recording.take() {
-                    this.state.update(cx, |state, _| state.recording_voice = false);
+                    crate::state::note_recording(&recording.path, false, cx);
                     drop(this._recording_poll.take());
                     let path = recording.path.clone();
                     drop(recording);
@@ -347,6 +347,14 @@ impl Composer {
             // draft (`saveDraftRecordingIfNeeded` on blur).
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.save_draft_recording(cx);
+                }
+            }),
+            // Showing another account is leaving this one: its recording
+            // stops as a draft too, rather than keep the microphone and
+            // hold every account's calls (`recording_voice`).
+            cx.observe(&state, |this, state, cx| {
+                if this.recording.is_some() && !state.read(cx).shown {
                     this.save_draft_recording(cx);
                 }
             }),
@@ -889,8 +897,8 @@ impl Composer {
         // One sound at a time.
         self.state.read(cx).pause_audio();
         self.stop_typing(cx);
+        crate::state::note_recording(&path, true, cx);
         self.recording = Some(Recording::new(path, recorder));
-        self.state.update(cx, |state, _| state.recording_voice = true);
         window.push_notification(Notification::new().message("Voice messages are limited to one hour."), cx);
         window.focus(&self.recording_focus, cx);
         self._recording_poll = Some(cx.spawn_in(window, async move |this, cx| {
@@ -944,7 +952,7 @@ impl Composer {
     fn end_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Recording> {
         use gpui_kit::component::WindowExt as _;
         let mut recording = self.recording.take()?;
-        self.state.update(cx, |state, _| state.recording_voice = false);
+        crate::state::note_recording(&recording.path, false, cx);
         // Stopped at the limit: its dialog is open, and is answered now.
         if recording.stopped && recording.elapsed() >= crate::recorder::MAX_SECONDS {
             window.close_all_dialogs(cx);
@@ -971,7 +979,7 @@ impl Composer {
         let Some(path) = self.recording.as_ref().map(|r| r.path.clone()) else { return };
         // A draft isn't recording: calls can start again (Desktop's
         // `getIsRecording` is false once the draft is saved).
-        self.state.update(cx, |state, _| state.recording_voice = false);
+        crate::state::note_recording(&path, false, cx);
         self.voice_draft = Some(VoiceDraft { wave: None, player: None, _poll: None });
         cx.spawn(async move |this, cx| {
             let wave = cx.background_executor().spawn(async move { crate::audio::waveform(&path).ok() }).await;
@@ -3788,6 +3796,7 @@ mod tests {
         let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
         let mic = start_fake_recording(&f, &mut cx);
         let path = cx.update(|_, cx| f.composer.read(cx).recording.as_ref().map(|r| r.path.clone())).expect("recording");
+        assert!(cx.update(|_, cx| crate::state::recording_voice(cx)), "no call starts meanwhile");
         mic.level.set(0.5);
         mic.seconds.set(3.);
         cx.executor().advance_clock(RECORDING_POLL * 3);
@@ -3797,6 +3806,7 @@ mod tests {
 
         cx.update(|window, cx| f.composer.update(cx, |c, cx| c.send_recording(window, cx)));
         assert!(mic.stopped.get() && !path.exists(), "stopped, and the recording handed over");
+        assert!(!cx.update(|_, cx| crate::state::recording_voice(cx)), "calls start again");
         assert!(cx.update(|_, cx| f.composer.read(cx).recording.is_none()));
         let messages = sent(&f, |m| m.attachments.iter().any(|a| a.voice));
         let voice = messages.iter().find(|m| m.attachments.iter().any(|a| a.voice)).unwrap();
@@ -3817,6 +3827,7 @@ mod tests {
         cx.run_until_parked();
         assert!(mic.stopped.get(), "recording stops");
         assert!(cx.update(|_, cx| f.composer.read(cx).voice_draft.is_some()));
+        assert!(!cx.update(|_, cx| crate::state::recording_voice(cx)), "a draft holds no calls");
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("voice-draft").is_some(), "the draft, to play back");
@@ -3825,6 +3836,20 @@ mod tests {
         assert!(cx.update(|_, cx| f.composer.read(cx).voice_draft.is_none()));
         let messages = sent(&f, |m| m.attachments.iter().any(|a| a.voice));
         assert!(messages.iter().any(|m| m.attachments.iter().any(|a| a.voice)));
+    }
+
+    #[gpui_kit::test]
+    fn showing_another_account_keeps_the_recording_as_a_draft(cx: &mut TestAppContext) {
+        let f = mount(cx);
+        let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+        let mic = start_fake_recording(&f, &mut cx);
+        assert!(cx.update(|_, cx| crate::state::recording_voice(cx)));
+        let state = cx.update(|_, cx| f.composer.read(cx).state.clone());
+        state.update(&mut cx, |s, cx| s.set_shown(false, cx));
+        cx.run_until_parked();
+        assert!(mic.stopped.get(), "the microphone is let go");
+        assert!(cx.update(|_, cx| f.composer.read(cx).voice_draft.is_some()), "kept as a draft");
+        assert!(!cx.update(|_, cx| crate::state::recording_voice(cx)), "the other account can call");
     }
 
     #[gpui_kit::test]
