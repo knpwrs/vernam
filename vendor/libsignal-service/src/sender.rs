@@ -1477,7 +1477,15 @@ where
     ) -> Option<ContentBody> {
         use sync_message::sent::UnidentifiedDeliveryStatus;
         let (message, edit_message) = match content_body {
-            ContentBody::DataMessage(m) => (Some(m), None),
+            // signal-gpui: our other devices can't view our own view-once
+            // media, so the transcript leaves out its attachments, as
+            // Signal Desktop (commit 1e2167c), iOS and Android do.
+            ContentBody::DataMessage(mut m) => {
+                if m.is_view_once == Some(true) {
+                    m.attachments.clear();
+                }
+                (Some(m), None)
+            },
             ContentBody::EditMessage(m) => (None, Some(m)),
             content_body => {
                 tracing::trace!(?content_body, "not syncing to self");

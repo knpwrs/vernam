@@ -213,4 +213,5 @@ this revision on 2026-11-05. Changes:
   minutes after waking.
 - `src/sender.rs`: sent transcripts name recipients by binary service id
   only, as Desktop writes them since it retired `binaryServiceId` (commit
-  338f5ff).
+  338f5ff), and a view-once message's transcript carries no attachments, as
+  Desktop's (commit 1e2167c): our other devices can't view it.
