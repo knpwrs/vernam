@@ -33,6 +33,7 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow};
 use ringrtc::common::{CallConfig, CallEndReason};
 use ringrtc::core::call_manager::CallManager;
+use ringrtc::core::endpoint::{IceConfig, LocalMedia};
 use ringrtc::core::{group_call, signaling};
 use ringrtc::lite::{http, sfu::UserId};
 use ringrtc::native::{
@@ -40,7 +41,7 @@ use ringrtc::native::{
 };
 use ringrtc::webrtc::media::{AudioTrack, VideoFrame, VideoSink, VideoSource, VideoTrack};
 use ringrtc::webrtc::peer_connection::AudioLevel;
-use ringrtc::webrtc::peer_connection_factory::{self as pcf, IceServer, PeerConnectionFactory};
+use ringrtc::webrtc::peer_connection_factory::{self as pcf, IceServer, IceServers, PeerConnectionFactory};
 use ringrtc::webrtc::peer_connection_observer::NetworkRoute;
 
 pub use ringrtc::common::{CallId, CallMediaType, DeviceId};
@@ -432,7 +433,6 @@ impl Calls {
         let video = factory.create_outgoing_video_track(&source).map_err(|e| anyhow!("{e}"))?;
         source.adapt_output_format(CAMERA_LIMITS.0, CAMERA_LIMITS.1, CAMERA_LIMITS.2);
         let platform = NativePlatform::new(
-            factory.clone(),
             Box::new(handler.clone()),
             // Sends go through the app's queue; failures end the call by timeout.
             true,
@@ -440,7 +440,11 @@ impl Calls {
             Box::new(handler.clone()),
         );
         let mut manager =
-            CallManager::new(platform, http::DelegatingClient::new(handler)).map_err(|e| anyhow!("{e}"))?;
+            // One factory for 1:1 and group calls, as RingRTC's Desktop
+            // bridge passes (`electron.rs`, v2.77.0, which moved the
+            // factory from the platform into the call manager).
+            CallManager::new(platform, http::DelegatingClient::new(handler), factory.clone(), None)
+                .map_err(|e| anyhow!("{e}"))?;
         manager.set_self_uuid(uuid_bytes(self_aci)?).map_err(|e| anyhow!("{e}"))?;
         Ok(Self {
             manager,
@@ -476,15 +480,18 @@ impl Calls {
             .iter()
             .map(|r| IceServer::new(r.username.clone(), r.password.clone(), r.hostname.clone(), r.urls.clone()))
             .collect();
-        let context = NativeCallContext::new(
-            hide_ip,
-            ice,
-            self.audio.clone(),
-            self.video.clone(),
-            Box::new(RemoteSink(self.remote.clone())),
-        );
+        let media = LocalMedia { outgoing_audio_track: self.audio.clone(), outgoing_video_track: Some(self.video.clone()) };
+        let ice = IceConfig { hide_ip, ice_servers: IceServers::new(ice) };
         self.use_devices(true, true);
-        self.manager.proceed(call_id, context, CallConfig::default(), None);
+        self.manager.proceed(
+            call_id,
+            NativeCallContext,
+            CallConfig::default(),
+            None,
+            media,
+            ice,
+            Some(Box::new(RemoteSink(self.remote.clone()))),
+        );
     }
 
     pub fn accept(&mut self, call_id: CallId) {
@@ -651,7 +658,6 @@ impl Calls {
             audio_levels_interval: None,
             dred_duration: 0,
             svc_config: None,
-            peer_connection_factory: None,
             outgoing_audio_track: self.audio.clone(),
             outgoing_video_track: self.video.clone(),
             incoming_video_sink: Some(Box::new(group::GroupSink(self.group_frames.clone()))),
@@ -773,7 +779,6 @@ impl Calls {
             audio_levels_interval: None,
             dred_duration: 0,
             svc_config: None,
-            peer_connection_factory: None,
             outgoing_audio_track: self.audio.clone(),
             outgoing_video_track: self.video.clone(),
             incoming_video_sink: Some(Box::new(group::GroupSink(self.group_frames.clone()))),

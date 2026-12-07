@@ -6389,8 +6389,8 @@ dependencies = [
 
 [[package]]
 name = "mrp"
-version = "2.75.0"
-source = "git+https://github.com/signalapp/ringrtc?tag=v2.75.0#1c386d798525564b273bc300d84088de567b8b3f"
+version = "2.77.0"
+source = "git+https://github.com/signalapp/ringrtc?tag=v2.77.0#c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3"
 dependencies = [
  "anyhow",
  "log",
@@ -8135,8 +8135,8 @@ dependencies = [
 
 [[package]]
 name = "protobuf"
-version = "2.75.0"
-source = "git+https://github.com/signalapp/ringrtc?tag=v2.75.0#1c386d798525564b273bc300d84088de567b8b3f"
+version = "2.77.0"
+source = "git+https://github.com/signalapp/ringrtc?tag=v2.77.0#c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3"
 dependencies = [
  "prost-build",
  "tonic-prost-build",
@@ -8661,7 +8661,7 @@ dependencies = [
 [[package]]
 name = "regex-aot"
 version = "0.1.0"
-source = "git+https://github.com/signalapp/ringrtc?tag=v2.75.0#1c386d798525564b273bc300d84088de567b8b3f"
+source = "git+https://github.com/signalapp/ringrtc?tag=v2.77.0#c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8829,8 +8829,8 @@ dependencies = [
 
 [[package]]
 name = "ringrtc"
-version = "2.75.0"
-source = "git+https://github.com/signalapp/ringrtc?tag=v2.75.0#1c386d798525564b273bc300d84088de567b8b3f"
+version = "2.77.0"
+source = "git+https://github.com/signalapp/ringrtc?tag=v2.77.0#c7bb55a71a65e1711b7c76c31ec31c6f69ae96e3"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm-siv 0.11.1",
@@ -8851,7 +8851,7 @@ dependencies = [
  "mrp",
  "num_enum",
  "prost",
- "protobuf 2.75.0",
+ "protobuf 2.77.0",
  "rand 0.10.3",
  "regex-aot",
  "regex-automata",
