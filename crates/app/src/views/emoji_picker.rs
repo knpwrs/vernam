@@ -402,7 +402,7 @@ impl EmojiPicker {
                     sticker
                         .emoji
                         .as_deref()
-                        .and_then(signal_emoji::by_glyph)
+                        .and_then(signal_emoji::by_glyph_ignoring_selectors)
                         .is_some_and(|(emoji, _)| wanted.contains(emoji.glyph))
                 })
                 .collect();

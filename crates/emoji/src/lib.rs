@@ -190,6 +190,13 @@ pub fn by_glyph(glyph: &str) -> Option<(&'static Emoji, Option<SkinTone>)> {
     Some((emoji, tone))
 }
 
+/// [`by_glyph`], ignoring presentation selectors (U+FE0E and U+FE0F), as
+/// Desktop's `Emoji.matchIgnoringSelectors` does for sticker search (commit
+/// aefcb68): a sticker's emoji saved as `❤︎` still finds `❤️`.
+pub fn by_glyph_ignoring_selectors(glyph: &str) -> Option<(&'static Emoji, Option<SkinTone>)> {
+    by_glyph(glyph).or_else(|| by_glyph(&glyph.replace(['\u{FE0E}', '\u{FE0F}'], "")))
+}
+
 /// Initialize the lazily-parsed indexes, e.g. on a background thread at startup.
 pub fn warm_up() {
     LazyLock::force(&TERMS);
@@ -228,6 +235,8 @@ mod tests {
         assert_eq!(wave.name, "waving hand");
         assert_eq!(tone, Some(SkinTone::Medium));
 
+        assert!(by_glyph("\u{2764}\u{FE0E}").is_none(), "text presentation isn't the emoji");
+        assert_eq!(by_glyph_ignoring_selectors("\u{2764}\u{FE0E}").map(|(e, _)| e.glyph), by_glyph("❤️").map(|(e, _)| e.glyph));
         let (heart, tone) = by_glyph("❤").unwrap();
         assert_eq!(heart.name, "red heart");
         assert_eq!(tone, None);
