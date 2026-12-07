@@ -3598,6 +3598,9 @@ impl AppState {
         let folder = self.selected_folder();
         self.conversations
             .iter()
+            // Not the deleted-account chat, which the sidebar doesn't list
+            // and which doesn't open (Desktop commit 66e6083).
+            .filter(|c| !c.id.is_deleted_account())
             .filter(|c| folder.is_none_or(|f| Self::in_folder(f, c) || self.selected.as_ref() == Some(&c.id)))
             .collect()
     }
