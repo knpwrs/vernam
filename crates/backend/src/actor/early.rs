@@ -71,11 +71,8 @@ impl Actor {
             // A receipt left while its message was being sent: if the
             // send finished before it was kept, the send's replay missed
             // it, so it's applied now.
-            if let Action::Receipt { sent_at, .. } = &action
-                && let [sent_at] = sent_at.as_slice()
-                && let Ok(Some(false)) = self.db.sending_without_states(*sent_at).await
-            {
-                self.apply_early_for(manager, None, *sent_at).await;
+            if let Some(sent_at) = receipt_replay_due(&self.db, &action).await {
+                self.apply_early_for(manager, None, sent_at).await;
             }
         }
         outcome
@@ -401,52 +398,18 @@ impl Actor {
         }
     }
 
-    /// A receipt for one of ours (Desktop's `MessageReceipts`): `sender`'s
-    /// send state moves on (one kept from before senders were has none, and
-    /// moves the message's one status).
+    /// A receipt for one of ours (Desktop's `MessageReceipts`), as
+    /// [`receipt_outcome`] decides, saying which messages changed.
     async fn apply_receipt(&self, sent_at: i64, status: signal_store::DeliveryStatus, sender: Option<&str>) -> Outcome {
-        use signal_store::{DeliveryStatus, SendStatus};
-        let applied = match sender {
-            Some(sender) => {
-                let status = match status {
-                    DeliveryStatus::Read => SendStatus::Read,
-                    DeliveryStatus::Viewed => SendStatus::Viewed,
-                    _ => SendStatus::Delivered,
-                };
-                match self.db.apply_receipt_noting_sending(sender, sent_at, status, now_millis()).await {
-                    // Left while it's being sent: kept, and applied once
-                    // the send's states are in (`modify`, `deliver`).
-                    Ok((changed, true)) if changed.is_empty() => return Outcome::Missing,
-                    applied => applied.map(|(changed, _)| changed),
-                }
-            }
-            // One from before receipts named their sender waits, too,
-            // for a message being sent.
-            None => match self.db.sending_without_states(sent_at).await {
-                Ok(Some(true)) => return Outcome::Missing,
-                _ => self.db.update_status_by_sent_at(sent_at, status).await,
-            },
-        };
-        match applied {
-            Ok(changed) if !changed.is_empty() => {
+        match receipt_outcome(&self.db, sent_at, status, sender).await {
+            Ok((outcome, changed)) => {
                 for (conversation, message_id) in changed {
                     self.emit(Event::MessageChanged { conversation, message_id });
                 }
-                Outcome::Applied
+                outcome
             }
-            // Nothing changed: already that far along, not here yet, or
-            // still being sent (applied once it is, `deliver`).
-            Ok(_) => match self.db.find_message_any(None, sent_at).await {
-                Ok(Some(message)) if message.status == DeliveryStatus::Sending => Outcome::Missing,
-                Ok(Some(_)) => Outcome::Refused,
-                Ok(None) => Outcome::Missing,
-                Err(error) => {
-                    self.error("failed to look up message", error);
-                    Outcome::Failed
-                }
-            },
-            Err(error) => {
-                self.error("failed to apply receipt", error);
+            Err((context, error)) => {
+                self.error(context, error);
                 Outcome::Failed
             }
         }
@@ -490,6 +453,61 @@ impl Actor {
                 Outcome::Failed
             }
         }
+    }
+}
+
+/// The timestamp to replay kept events for, when `action` is a receipt
+/// just kept for a message whose send has meanwhile ended (its states are
+/// in), so the send's own replay may have run before it was kept.
+pub(super) async fn receipt_replay_due(db: &AppDb, action: &Action) -> Option<i64> {
+    let Action::Receipt { sent_at, .. } = action else { return None };
+    let [sent_at] = sent_at.as_slice() else { return None };
+    matches!(db.sending_without_states(*sent_at).await, Ok(Some(false))).then_some(*sent_at)
+}
+
+/// What a receipt for one of ours does (Desktop's `MessageReceipts`):
+/// `sender`'s send state moves on (one kept from before receipts named
+/// their sender has none, and moves the message's one status). A message
+/// still being sent, with no send states yet, leaves it `Missing`, to be
+/// kept and applied once the send's states are in (Desktop's
+/// `processEarlyReceipts`, commit 5806b30): they would undo it. Returns
+/// the messages that changed, or what failed.
+pub(super) async fn receipt_outcome(
+    db: &AppDb,
+    sent_at: i64,
+    status: signal_store::DeliveryStatus,
+    sender: Option<&str>,
+) -> Result<(Outcome, Vec<(ConversationId, i64)>), (&'static str, signal_store::Error)> {
+    use signal_store::{DeliveryStatus, SendStatus};
+    let applied = match sender {
+        Some(sender) => {
+            let status = match status {
+                DeliveryStatus::Read => SendStatus::Read,
+                DeliveryStatus::Viewed => SendStatus::Viewed,
+                _ => SendStatus::Delivered,
+            };
+            match db.apply_receipt_noting_sending(sender, sent_at, status, now_millis()).await {
+                // Left while it's being sent, judged in the same
+                // transaction (the send can end as soon as it commits).
+                Ok((changed, true)) if changed.is_empty() => return Ok((Outcome::Missing, Vec::new())),
+                applied => applied.map(|(changed, _)| changed),
+            }
+        }
+        None => match db.sending_without_states(sent_at).await {
+            Ok(Some(true)) => return Ok((Outcome::Missing, Vec::new())),
+            _ => db.update_status_by_sent_at(sent_at, status).await,
+        },
+    };
+    match applied {
+        Ok(changed) if !changed.is_empty() => Ok((Outcome::Applied, changed)),
+        // Nothing changed: already that far along (a duplicate, or from
+        // someone it didn't go to), or not here yet.
+        Ok(_) => match db.find_message_any(None, sent_at).await {
+            Ok(Some(_)) => Ok((Outcome::Refused, Vec::new())),
+            Ok(None) => Ok((Outcome::Missing, Vec::new())),
+            Err(error) => Err(("failed to look up message", error)),
+        },
+        Err(error) => Err(("failed to apply receipt", error)),
     }
 }
 
@@ -550,6 +568,129 @@ mod tests {
                 conversations: Vec::new(),
             },
         ]
+    }
+
+    /// The database, on disk with both pools as the app has it, kept open
+    /// (closing SQLCipher's pools at exit crashed test processes).
+    async fn disk_db() -> AppDb {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let db = AppDb::open(&dir.join("app.db"), &[5; 32]).await.unwrap();
+        std::mem::forget(db.clone());
+        db
+    }
+
+    /// Keeps `action` as `Actor::keep_early` does.
+    async fn keep(db: &AppDb, action: &Action) {
+        let (author, sent_at, keep) = target(action).unwrap();
+        db.keep_early_event(author, sent_at, keep, &serde_json::to_string(action).unwrap(), 1).await.unwrap();
+    }
+
+    /// Replays the receipts kept for `sent_at` as `Actor::replay` does,
+    /// dropping those applied or refused; returns their outcomes.
+    async fn replay(db: &AppDb, sent_at: i64) -> Vec<Outcome> {
+        let mut outcomes = Vec::new();
+        for event in db.early_events_for(None, sent_at).await.unwrap() {
+            let Action::Receipt { sent_at, status, sender } = serde_json::from_str(&event.action).unwrap() else { panic!() };
+            let (outcome, _) = receipt_outcome(db, sent_at[0], status, sender.as_deref()).await.unwrap();
+            if matches!(outcome, Outcome::Applied | Outcome::Refused) {
+                db.remove_early_event(event.id).await.unwrap();
+            }
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    fn sending(sent_at: i64) -> signal_store::NewMessage {
+        signal_store::NewMessage {
+            conversation_id: ConversationId::direct("bob"),
+            sent_at,
+            received_at: sent_at,
+            direction: signal_store::Direction::Outgoing,
+            author: None,
+            author_name: None,
+            body: "hi".into(),
+            status: signal_store::DeliveryStatus::Sending,
+            quote: None,
+            attachments: vec![],
+            link_preview: None,
+            expires_in: 0,
+        }
+    }
+
+    /// The send ends: its states, then its status, as `record_delivery`
+    /// and `finish_send` write them.
+    async fn finish(db: &AppDb, id: i64, sent_at: i64) {
+        db.record_send_states(id, &[("bob".into(), SendStatus::Sent, None)], 2).await.unwrap();
+        db.update_status(&ConversationId::direct("bob"), sent_at, signal_store::DeliveryStatus::Sent).await.unwrap();
+    }
+
+    fn delivered(sent_at: i64) -> Action {
+        Action::Receipt { sent_at: vec![sent_at], status: signal_store::DeliveryStatus::Delivered, sender: Some("bob".into()) }
+    }
+
+    async fn bobs_state(db: &AppDb, id: i64) -> (signal_store::DeliveryStatus, Vec<SendStatus>) {
+        let status = db.message(id).await.unwrap().unwrap().status;
+        (status, db.send_states(id).await.unwrap().into_iter().map(|s| s.status).collect())
+    }
+
+    use signal_store::{AppDb, SendStatus};
+
+    /// Desktop's `processEarlyReceipts` (commit 5806b30): a receipt that
+    /// comes while its message is being sent waits, and applies once the
+    /// send's states are in, rather than being undone by them.
+    #[tokio::test]
+    async fn a_receipt_during_a_send_is_kept_and_applied_after() {
+        let db = disk_db().await;
+        let id = db.insert_message(&sending(100)).await.unwrap();
+        let receipt = delivered(100);
+
+        // It comes mid-send: kept, nothing changed.
+        let Action::Receipt { status, .. } = &receipt else { unreachable!() };
+        let (outcome, changed) = receipt_outcome(&db, 100, *status, Some("bob")).await.unwrap();
+        assert_eq!((outcome, changed.len()), (Outcome::Missing, 0));
+        keep(&db, &receipt).await;
+        assert_eq!(receipt_replay_due(&db, &receipt).await, None, "still sending: the send replays it");
+
+        // The send ends and replays what was kept (`deliver`).
+        finish(&db, id, 100).await;
+        assert_eq!(replay(&db, 100).await, [Outcome::Applied]);
+        assert_eq!(bobs_state(&db, id).await, (signal_store::DeliveryStatus::Delivered, vec![SendStatus::Delivered]));
+        assert!(db.early_events_for(None, 100).await.unwrap().is_empty(), "applied, so dropped");
+
+        // The same receipt again changes nothing, and isn't kept.
+        let (outcome, _) = receipt_outcome(&db, 100, *status, Some("bob")).await.unwrap();
+        assert_eq!(outcome, Outcome::Refused);
+    }
+
+    /// The send ends between the receipt being judged and being kept: the
+    /// send's replay found nothing, so `modify` replays it at once.
+    #[tokio::test]
+    async fn a_receipt_kept_after_its_send_ended_is_applied_at_once() {
+        let db = disk_db().await;
+        let id = db.insert_message(&sending(200)).await.unwrap();
+        let receipt = delivered(200);
+        let (outcome, _) = receipt_outcome(&db, 200, signal_store::DeliveryStatus::Delivered, Some("bob")).await.unwrap();
+        assert_eq!(outcome, Outcome::Missing);
+        finish(&db, id, 200).await;
+        assert!(replay(&db, 200).await.is_empty(), "the send's replay ran before it was kept");
+        keep(&db, &receipt).await;
+        assert_eq!(receipt_replay_due(&db, &receipt).await, Some(200));
+        assert_eq!(replay(&db, 200).await, [Outcome::Applied]);
+        assert_eq!(bobs_state(&db, id).await, (signal_store::DeliveryStatus::Delivered, vec![SendStatus::Delivered]));
+    }
+
+    /// One kept from before receipts named their sender waits too, rather
+    /// than moving the status the send then puts back to Sent.
+    #[tokio::test]
+    async fn a_receipt_without_its_sender_waits_for_the_send_too() {
+        let db = disk_db().await;
+        let id = db.insert_message(&sending(300)).await.unwrap();
+        let (outcome, _) = receipt_outcome(&db, 300, signal_store::DeliveryStatus::Read, None).await.unwrap();
+        assert_eq!(outcome, Outcome::Missing);
+        assert_eq!(db.message(id).await.unwrap().unwrap().status, signal_store::DeliveryStatus::Sending);
+        // A receipt for a message we don't have at all waits as before.
+        let (outcome, _) = receipt_outcome(&db, 999, signal_store::DeliveryStatus::Read, Some("bob")).await.unwrap();
+        assert_eq!(outcome, Outcome::Missing);
     }
 
     #[test]
