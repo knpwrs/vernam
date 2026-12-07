@@ -73,6 +73,17 @@ fn link_error(code: u16) -> String {
     }
 }
 
+/// Why a call link couldn't be opened, as Desktop's `_startCallLinkLobby`
+/// says it (commit b5de762): gone when the server says so (404, which its
+/// `readCallLink` turns into no state; 703 and 704 too), and otherwise,
+/// another status or no answer, a connection problem.
+fn open_link_error(code: Option<u16>) -> String {
+    match code {
+        Some(404 | 703 | 704) => link_error(404),
+        _ => "Could not fetch call link information. Please check your network connection and try again.".into(),
+    }
+}
+
 /// Waits for a [`LinkClient`] answer.
 async fn answer<T>(start: impl FnOnce(Box<dyn FnOnce(LinkResult<T>) + Send>)) -> LinkResult<T>
 where
@@ -291,8 +302,14 @@ impl Actor {
         let room_id = hex::encode(room);
         let state = match self.read_link(&key).await {
             Ok(Ok(state)) => state,
-            Ok(Err(code)) => return self.error("can't open the call link", link_error(code)),
-            Err(error) => return self.error("can't open the call link", format!("{error:#}")),
+            Ok(Err(code)) => {
+                warn!(code, "couldn't read the call link");
+                return self.error("can't open the call link", open_link_error(Some(code)));
+            }
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "couldn't read the call link");
+                return self.error("can't open the call link", open_link_error(None));
+            }
         };
         let link = CallLink { room_id: room_id.clone(), root_key: key, added_at: now_millis(), ..Default::default() };
         match self.db.call_link(&room_id).await {
@@ -698,5 +715,9 @@ mod tests {
         assert_eq!(link_error(404), "This call link is no longer valid");
         assert_eq!(link_error(703), "This call link is no longer valid");
         assert!(link_error(500).contains("500"));
+        // Opening one: gone, or a connection problem (Desktop commit b5de762).
+        assert_eq!(open_link_error(Some(404)), "This call link is no longer valid");
+        assert!(open_link_error(Some(500)).starts_with("Could not fetch call link information."));
+        assert_eq!(open_link_error(None), open_link_error(Some(500)));
     }
 }
