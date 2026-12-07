@@ -332,26 +332,24 @@ fn private_reply_fits(conversation: &ConversationId, direction: Direction, quote
 /// A quote's private reply group, from its `privateReplyDescriptor` (Desktop's
 /// backup import, commit 98032f98): `privateReplyGroupRecipientId` (7)
 /// names the group, `unknownPrivateReply` (6) says there was one we don't
-/// know. libsignal v0.108.0's `Backup.proto` predates both, so they're read
-/// from the quote's unknown fields. A libsignal that knows them would hide
-/// them from `unknown_fields`: the private reply import test catches that.
+/// know. libsignal's proto has them from v0.108.4 (before that they were
+/// read from the quote's unknown fields).
 /// A recipient that isn't a group leaves an ordinary quote, as in Desktop.
 fn private_reply(quote: &proto::Quote, people: &HashMap<u64, Who>) -> Option<signal_store::PrivateReply> {
-    use protobuf::UnknownValueRef;
-    let unknown = quote.special_fields.unknown_fields();
-    if let Some(UnknownValueRef::Varint(recipient)) = unknown.get(7) {
-        if let Some(Who::Group { key, .. }) = people.get(&recipient)
-            && let Ok(master_key) = <[u8; 32]>::try_from(key.as_slice())
-        {
-            return Some(signal_store::PrivateReply {
-                group_id: Some(hex::encode(crate::groups::group_identifier(master_key))),
-                group: Some(ConversationId::group(key)),
-            });
+    use proto::quote::PrivateReplyDescriptor;
+    match quote.privateReplyDescriptor.as_ref()? {
+        PrivateReplyDescriptor::PrivateReplyGroupRecipientId(recipient) => {
+            if let Some(Who::Group { key, .. }) = people.get(recipient)
+                && let Ok(master_key) = <[u8; 32]>::try_from(key.as_slice())
+            {
+                return Some(signal_store::PrivateReply {
+                    group_id: Some(hex::encode(crate::groups::group_identifier(master_key))),
+                    group: Some(ConversationId::group(key)),
+                });
+            }
+            None
         }
-        return None;
-    }
-    match unknown.get(6) {
-        Some(UnknownValueRef::Varint(1)) => Some(signal_store::PrivateReply::default()),
+        PrivateReplyDescriptor::UnknownPrivateReply(true) => Some(signal_store::PrivateReply::default()),
         _ => None,
     }
 }
@@ -1689,8 +1687,8 @@ mod tests {
         quote.authorId = 2;
         quote.text = Some(text("where are you?")).into();
         // A private reply to her message in the group (recipient 3), in
-        // `privateReplyGroupRecipientId` (7), which the crate's proto lacks.
-        quote.special_fields.mut_unknown_fields().add_varint(7, 3);
+        // `privateReplyGroupRecipientId`.
+        quote.privateReplyDescriptor = Some(proto::quote::PrivateReplyDescriptor::PrivateReplyGroupRecipientId(3));
         standard.quote = Some(quote).into();
         let mut reaction = proto::Reaction::new();
         reaction.emoji = "👍".into();
