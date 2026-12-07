@@ -98,7 +98,11 @@ pub struct SignalWebSocket<C: WebSocketType> {
 /// signal-gpui: a socket whose last answered keepalive is older than this
 /// by the wall clock, which goes on while the machine sleeps, is closed at
 /// the next keepalive or check (Desktop's `STALE_THRESHOLD_MS`,
-/// `ts/textsecure/WebsocketResources.preload.ts`).
+/// `ts/textsecure/WebsocketResources.preload.ts`, until commit c91c940).
+/// Desktop then dropped its periodic keepalive and this check, keeping a
+/// keepalive only on suspend and resume, because libsignal's chat
+/// connection checks liveness itself. This socket isn't libsignal's: the
+/// periodic keepalive in `run` is its only liveness check, so both stay.
 const STALE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// signal-gpui: how long a check's keepalive may go unanswered before the

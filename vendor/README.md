@@ -212,7 +212,9 @@ this revision on 2026-11-05. Changes:
   (Desktop's `forceKeepAlive`, `ts/textsecure/WebsocketResources.preload.ts`).
   Upstream times keepalives with tokio's clock, which stops while the
   machine sleeps, so a socket that died meanwhile went unnoticed for
-  minutes after waking.
+  minutes after waking. Desktop dropped its periodic keepalive and stale
+  check in commit c91c940, since libsignal's chat connection checks
+  liveness itself; this socket isn't libsignal's, so both stay.
 - `src/sender.rs`: sent transcripts name recipients by binary service id
   only, as Desktop writes them since it retired `binaryServiceId` (commit
   338f5ff), and a view-once message's transcript carries no attachments, as
