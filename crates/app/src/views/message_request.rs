@@ -75,7 +75,7 @@ pub fn added_by_name(state: &AppState, chat: &Conversation, names: &HashMap<Stri
 /// Whether the bar takes the composer's place (Desktop's `CompositionArea`:
 /// blocked, or a request not yet accepted).
 pub fn shows_bar(chat: &Conversation) -> bool {
-    !chat.id.is_signal() && chat.kind != ConversationKind::NoteToSelf && (chat.blocked || !chat.accepted)
+    !chat.id.is_reserved() && chat.kind != ConversationKind::NoteToSelf && (chat.blocked || !chat.accepted)
 }
 
 /// What a button does.

@@ -45,7 +45,7 @@ impl Actor {
     /// change they see. (Desktop also shows a notice in such a chat
     /// beforehand; that isn't done here.)
     pub(super) async fn maybe_apply_universal_timer(&self, conversation: &ConversationId) {
-        if conversation.as_direct().is_none() || conversation.is_signal() {
+        if conversation.as_direct().is_none() || conversation.is_reserved() {
             return;
         }
         let seconds = self.universal_expire_timer().await;

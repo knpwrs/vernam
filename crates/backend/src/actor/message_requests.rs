@@ -36,7 +36,7 @@ impl Actor {
     /// group server first; only once it took is the answer kept and sent
     /// to our other devices.
     pub(super) async fn answer_message_request(self: Rc<Self>, conversation: ConversationId, answer: MessageRequestResponse) {
-        if conversation.is_signal() || self.is_note_to_self(&conversation) || answer == MessageRequestResponse::Unknown {
+        if conversation.is_reserved() || self.is_note_to_self(&conversation) || answer == MessageRequestResponse::Unknown {
             return;
         }
         let invited = self.db.conversation(&conversation).await.ok().flatten().is_some_and(|c| c.invited());
@@ -67,7 +67,7 @@ impl Actor {
         let Some(conversation) = self.resolve_thread(manager, &thread).await else {
             return warn!("message request answer for a group we don't know");
         };
-        if conversation.is_signal() || self.is_note_to_self(&conversation) {
+        if conversation.is_reserved() || self.is_note_to_self(&conversation) {
             return;
         }
         self.apply_message_request(&conversation, answer, AnswerSource::Sync(at)).await;

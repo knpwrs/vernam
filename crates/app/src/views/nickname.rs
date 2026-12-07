@@ -19,7 +19,7 @@ use crate::views::common::conversation_avatar;
 /// Desktop's `canHaveNicknameAndNote`: a person, not a group, the Signal
 /// chat or ourselves.
 pub fn can_have_nickname(conversation: &Conversation) -> bool {
-    conversation.kind == ConversationKind::Direct && !conversation.id.is_signal()
+    conversation.kind == ConversationKind::Direct && !conversation.id.is_reserved()
 }
 
 /// The three fields, cut to Desktop's limits as you type.

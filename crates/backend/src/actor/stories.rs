@@ -52,7 +52,7 @@ impl Actor {
     /// `enableProfileSharing` when we send to it), here and, the first
     /// time, in its Storage Service record (`whitelisted`).
     pub(super) async fn share_profile_with(self: &Rc<Self>, chat: &ConversationId) {
-        if chat.as_direct().is_none() || chat.is_signal() || self.is_note_to_self(chat) {
+        if chat.as_direct().is_none() || chat.is_reserved() || self.is_note_to_self(chat) {
             return;
         }
         match self.db.set_profile_sharing(chat, true).await {
@@ -548,7 +548,7 @@ impl Actor {
         } else {
             list.members.clone()
         };
-        people.retain(|p| p != &me && p != signal_store::SIGNAL_ACI);
+        people.retain(|p| p != &me && !signal_store::is_reserved_aci(p));
         people.sort();
         people.dedup();
         people

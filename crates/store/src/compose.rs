@@ -49,7 +49,7 @@ impl AppDb {
                  WHERE g.kind = 'group' AND g.left_group = 0), \
              people AS ( \
                  SELECT substr(id, 3) AS sid, id, title, phone, last_message_at AS active_at, archived \
-                 FROM conversations WHERE kind IN ('direct', 'note_to_self') AND blocked = 0 AND id != ?2 \
+                 FROM conversations WHERE kind IN ('direct', 'note_to_self') AND blocked = 0 AND id NOT IN (?2, ?3) \
                  UNION ALL \
                  SELECT substr(id, 3), id, title, phone, 0, 0 FROM directory \
                  WHERE kind = 'direct' AND id NOT IN (SELECT id FROM conversations)) \
@@ -67,8 +67,9 @@ impl AppDb {
                  OR EXISTS (SELECT 1 FROM profile_sharing ps WHERE ps.id = p.id))",
         )
         .bind(me)
-        // The Signal chat isn't someone to message.
+        // The reserved chats aren't someone to message.
         .bind(&ConversationId::signal().0)
+        .bind(&ConversationId::direct(crate::DELETED_ACI).0)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()

@@ -1195,6 +1195,20 @@ async fn people_are_direct_chats_and_contacts() {
 }
 
 #[tokio::test]
+async fn reserved_chats_are_not_people() {
+    let db = test_db().await;
+    for (id, title) in [(ConversationId::signal(), "Signal"), (ConversationId::direct(DELETED_ACI), "Deleted"), (conv("d:a"), "Alice")] {
+        db.upsert_conversation(&id, ConversationUpdate { kind: Some(ConversationKind::Direct), title: Some(title.into()), ..Default::default() })
+            .await
+            .unwrap();
+    }
+    let names: Vec<String> = db.people().await.unwrap().into_iter().map(|p| p.title).collect();
+    assert_eq!(names, ["Alice"], "neither reserved chat is anyone to pick");
+    assert!(ConversationId::direct(DELETED_ACI).is_reserved() && ConversationId::signal().is_reserved());
+    assert!(!conv("d:a").is_reserved() && ConversationId::direct(DELETED_ACI).is_deleted_account());
+}
+
+#[tokio::test]
 async fn deleting_for_everyone_clears_previews_and_mentions() {
     let db = test_db().await;
     let mut message = incoming("d:a", "a", 1, "see https://example.org @Bob");

@@ -2827,9 +2827,9 @@ impl Actor {
     async fn set_nickname(self: Rc<Self>, conversation: ConversationId, nickname: signal_store::ContactNickname) {
         let Some(manager) = self.manager() else { return };
         // Desktop's `canHaveNicknameAndNote`: people, not groups, the
-        // Signal chat or ourselves.
+        // reserved chats or ourselves.
         let Some(sid) = conversation.as_direct().map(str::to_owned) else { return };
-        if conversation.is_signal() || self.is_note_to_self(&conversation) {
+        if conversation.is_reserved() || self.is_note_to_self(&conversation) {
             return;
         }
         let nickname = signal_store::limit_nickname(&nickname);
@@ -3325,8 +3325,9 @@ impl Actor {
         }
         // Ours too (My Story shows it), with our own key.
         people.insert(me.clone());
-        // The Signal chat's account is made up: it has no profile.
+        // The reserved accounts are made up: they have no profile.
         people.remove(signal_store::SIGNAL_ACI);
+        people.remove(signal_store::DELETED_ACI);
         let now = now_millis();
         // Group members' profile keys, read once (a profile can't be read
         // without one).
@@ -4187,8 +4188,8 @@ impl Actor {
         self.remove_conversation(&conversation).await;
         // The Signal chat's notes arrive on each device by itself, and its
         // made-up account means nothing to the others (Desktop's
-        // `ConversationModel.destroyMessages`, `isSignalConversation`).
-        if conversation.is_signal() {
+        // `ConversationModel.destroyMessages`, `isReservedConversation`).
+        if conversation.is_reserved() {
             return;
         }
         let Some(identifier) = Self::conversation_identifier(&conversation) else { return };
@@ -4907,7 +4908,7 @@ impl Actor {
         };
         // Release notes are only here: no receipts to the Signal chat's
         // made-up account, and nothing for our other devices to sync.
-        unread.retain(|(author, _)| author != signal_store::SIGNAL_ACI);
+        unread.retain(|(author, _)| !signal_store::is_reserved_aci(author));
         // Read messages start disappearing now.
         self.expiry.notify_one();
         self.emit(Event::ConversationsChanged);
@@ -5435,10 +5436,11 @@ impl Actor {
         only: Option<&[String]>,
     ) -> Delivery {
         let failed = |error: String| Delivery { error: Some(error), ..Default::default() };
-        // Its account is made up (as Desktop's): nothing goes to it.
-        if conversation.is_signal() {
-            warn!("not sending to the Signal chat");
-            return failed("the Signal chat can't be sent to".into());
+        // Its account is made up (as Desktop's): nothing goes to it, nor to
+        // the deleted accounts' one (Desktop treats both reserved accounts alike, commit 66e6083).
+        if conversation.is_reserved() {
+            warn!("not sending to a reserved chat");
+            return failed("this chat can't be sent to".into());
         }
         let mut body = self.stamp_timer(conversation, body).await;
         if let Err(error) = self.attach_long_text(manager, &mut body).await {

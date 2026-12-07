@@ -530,6 +530,9 @@ impl Sidebar {
         let folder = state.selected_folder().filter(|_| query.is_empty() && !self.archive_open);
         source
             .iter()
+            // The deleted-account chat isn't listed: it can't be opened
+            // (Desktop's reserved chats, commit 66e6083).
+            .filter(|c| !c.id.is_deleted_account())
             .filter(|c| {
                 folder.is_none_or(|f| AppState::in_folder(f, c) || state.selected.as_ref() == Some(&c.id))
             })

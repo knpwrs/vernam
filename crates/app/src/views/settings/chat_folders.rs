@@ -491,7 +491,7 @@ fn select_chats(state: Entity<AppState>, editor: Entity<FolderEditor>, including
             .conversations
             .iter()
             .chain(&s.archived)
-            .filter(|c| !c.id.is_signal() && (query.is_empty() || c.title.to_lowercase().contains(&query)))
+            .filter(|c| !c.id.is_reserved() && (query.is_empty() || c.title.to_lowercase().contains(&query)))
             .cloned()
             .collect();
         let toggle_type = |id: &'static str, label: &'static str, on: bool, group: bool| {

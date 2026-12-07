@@ -954,7 +954,7 @@ impl AppState {
             .iter()
             .filter(|c| {
                 c.kind != signal_store::ConversationKind::NoteToSelf
-                    && !c.id.is_signal()
+                    && !c.id.is_reserved()
                     && !c.left
                     && !c.blocked
                     && !c.archived
@@ -3512,7 +3512,9 @@ impl AppState {
     }
 
     pub fn select(&mut self, id: Option<ConversationId>, cx: &mut Context<Self>) {
-        if self.selected == id {
+        // The deleted-account chat never opens (Desktop's
+        // `onConversationOpened` returns for it, commit 66e6083).
+        if self.selected == id || id.as_ref().is_some_and(ConversationId::is_deleted_account) {
             return;
         }
         // Desktop fetches a group as its chat opens (throttled backend-side).
@@ -3826,7 +3828,9 @@ mod notification_id_tests {
 /// muted, a group we left, or blocked (`_canCountConversation`, which skips
 /// blocked chats from commit e0b7792).
 pub(crate) fn badge_count(chat: &signal_store::Conversation) -> u32 {
-    if chat.muted || chat.left || chat.blocked {
+    // The deleted-account chat can't be opened to read (Desktop always
+    // mutes it, commit 66e6083).
+    if chat.muted || chat.left || chat.blocked || chat.id.is_deleted_account() {
         return 0;
     }
     if chat.unread_count > 0 { chat.unread_count } else { u32::from(chat.marked_unread) }
@@ -3852,6 +3856,30 @@ mod badge_tests {
         assert_eq!(super::badge_count(&signal_store::Conversation { muted: true, ..chat(3) }), 0);
         assert_eq!(super::badge_count(&signal_store::Conversation { left: true, ..chat(3) }), 0);
         assert_eq!(super::badge_count(&signal_store::Conversation { blocked: true, ..chat(3) }), 0);
+        let deleted = signal_store::ConversationId::direct(signal_store::DELETED_ACI);
+        assert_eq!(super::badge_count(&signal_store::Conversation { id: deleted, ..chat(3) }), 0);
+    }
+}
+
+#[cfg(test)]
+mod reserved_tests {
+    use gpui_kit::TestAppContext;
+    use signal_backend::{Backend, Config};
+    use signal_store::{ConversationId, DELETED_ACI};
+
+    #[gpui_kit::test]
+    fn the_deleted_account_chat_never_opens(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() };
+        let (backend, _events) = Backend::start(config).unwrap();
+        let state = cx.update(|cx| super::new_state(backend.clone(), cx));
+        // Desktop's `onConversationOpened` returns for it (commit 66e6083).
+        state.update(cx, |s, cx| s.select(Some(ConversationId::direct(DELETED_ACI)), cx));
+        assert!(state.read_with(cx, |s, _| s.selected.is_none()));
+        state.update(cx, |s, cx| s.select(Some(ConversationId::signal()), cx));
+        assert!(state.read_with(cx, |s, _| s.selected == Some(ConversationId::signal())));
+        backend.shutdown();
     }
 }
 

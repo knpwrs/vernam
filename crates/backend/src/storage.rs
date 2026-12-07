@@ -393,7 +393,10 @@ fn pinned_id(pin: &PinnedConversation) -> Option<ConversationId> {
         PinnedId::Contact(contact) => {
             let sid = ServiceId::parse_from_service_id_binary(&contact.service_id_binary)
                 .or_else(|| ServiceId::parse_from_service_id_string(&contact.service_id))?;
-            Some(ConversationId::direct(&sid.service_id_string()))
+            // A pin of the deleted-account chat is left alone, as Desktop
+            // skips reserved ids (commit 66e6083).
+            let id = ConversationId::direct(&sid.service_id_string());
+            (!id.is_deleted_account()).then_some(id)
         }
         PinnedId::GroupMasterKey(key) if key.len() == 32 => Some(ConversationId::group(key)),
         // The Signal chat (Desktop pins it as `releaseNotes`).
@@ -403,6 +406,11 @@ fn pinned_id(pin: &PinnedConversation) -> Option<ConversationId> {
 }
 
 fn pin_for(id: &ConversationId) -> Option<PinnedConversation> {
+    // The deleted-account chat is never pinned (Desktop's
+    // `storageRecordOps`, commit 66e6083, skips reserved service ids).
+    if id.is_deleted_account() {
+        return None;
+    }
     let identifier = if id.is_signal() {
         PinnedId::ReleaseNotes(Default::default())
     } else if let Some(key) = id.as_group() {
@@ -1363,8 +1371,9 @@ fn new_chat_record(conversation: &ConversationId) -> Option<(IdentifierType, Vec
 /// Changes one flag on a chat for the whole account.
 pub(crate) async fn write_chat(manager: &SignalManager, conversation: &ConversationId, edit: ChatEdit) -> anyhow::Result<()> {
     // The Signal chat has no record of its own (only its pin, in the
-    // account record): its state stays on this device.
-    if conversation.is_signal() {
+    // account record): its state stays on this device. Neither has the
+    // deleted-account chat (Desktop's reserved service ids, commit 66e6083).
+    if conversation.is_reserved() {
         return Ok(());
     }
     write_chat_record(manager, conversation, |record| edit_chat_record(record, edit)).await
@@ -1384,7 +1393,7 @@ pub(crate) fn edit_chat_record_all(record: &[u8], edits: &[ChatEdit]) -> anyhow:
 /// Changes several flags on a chat for the whole account in one write
 /// (accepting a message request unblocks and shares our profile at once).
 pub(crate) async fn write_chat_all(manager: &SignalManager, conversation: &ConversationId, edits: &[ChatEdit]) -> anyhow::Result<()> {
-    if conversation.is_signal() || edits.is_empty() {
+    if conversation.is_reserved() || edits.is_empty() {
         return Ok(());
     }
     write_chat_record(manager, conversation, |record| edit_chat_record_all(record, edits)).await
@@ -1445,7 +1454,7 @@ pub(crate) async fn write_nickname(
     conversation: &ConversationId,
     nickname: &signal_store::ContactNickname,
 ) -> anyhow::Result<()> {
-    ensure!(conversation.as_group().is_none() && !conversation.is_signal(), "only a person can have a nickname");
+    ensure!(conversation.as_group().is_none() && !conversation.is_reserved(), "only a person can have a nickname");
     write_chat_record(manager, conversation, |record| edit_contact_nickname(record, nickname)).await
 }
 
@@ -1735,8 +1744,9 @@ fn record_aci(record: &ContactRecord) -> Option<Uuid> {
     };
     // Some phones wrote a contact record for the Signal chat's made-up
     // account; its state lives in the account record, so the record is
-    // dropped (Desktop's `mergeContactRecord`, `isSignalServiceId`).
-    (!aci.is_nil() && aci.to_string() != signal_store::SIGNAL_ACI).then_some(aci)
+    // dropped (Desktop's `mergeContactRecord`, `isSignalServiceId`), as is
+    // one for the deleted-account chat (`isReservedServiceId`, 66e6083).
+    (!aci.is_nil() && !signal_store::is_reserved_aci(&aci.to_string())).then_some(aci)
 }
 
 /// What a contact record says about someone. Their name follows Desktop's
@@ -2026,6 +2036,23 @@ mod tests {
             ..Default::default()
         };
         assert!(contact_chat(&binary).is_none());
+    }
+
+    #[test]
+    fn contact_records_for_the_deleted_account_chat_are_dropped() {
+        // Desktop's `isReservedServiceId` (commit 66e6083).
+        let record = ContactRecord {
+            aci_binary: Uuid::parse_str(signal_store::DELETED_ACI).unwrap().as_bytes().to_vec(),
+            archived: true,
+            ..Default::default()
+        };
+        assert!(from_record(&record).is_none());
+        assert!(contact_chat(&record).is_none());
+    }
+
+    #[test]
+    fn the_deleted_account_chat_is_never_pinned() {
+        assert!(pin_for(&ConversationId::direct(signal_store::DELETED_ACI)).is_none());
     }
 
     #[test]

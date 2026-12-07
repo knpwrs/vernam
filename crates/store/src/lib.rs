@@ -534,6 +534,19 @@ pub const REMOTE_PERSON_AVATAR: &str = "avatar.remote.d:";
 /// nothing is ever sent to it.
 pub const SIGNAL_ACI: &str = "11111111-1111-4111-8111-111111111111";
 
+/// The other reserved account Desktop keeps (`DELETED_ACI`,
+/// `ts/types/ReservedConversations.std.ts`, commit 66e6083), for deleted
+/// accounts. Like [`SIGNAL_ACI`], nothing is ever sent to it, fetched for
+/// it, synced or written to the Storage Service for it, and its chat
+/// doesn't open.
+pub const DELETED_ACI: &str = "de1e7ed0-0000-4000-8000-000000000000";
+
+/// One of Desktop's reserved accounts ([`SIGNAL_ACI`], [`DELETED_ACI`];
+/// `isReservedServiceId`).
+pub fn is_reserved_aci(sid: &str) -> bool {
+    sid == SIGNAL_ACI || sid == DELETED_ACI
+}
+
 /// The title of someone a history transfer knew no name, number or
 /// username for (Desktop shows "Unknown" too). It isn't their name: two of
 /// them aren't a name collision.
@@ -1020,6 +1033,17 @@ impl ConversationId {
 
     pub fn is_signal(&self) -> bool {
         self.as_direct() == Some(SIGNAL_ACI)
+    }
+
+    /// The deleted accounts' reserved chat ([`DELETED_ACI`]).
+    pub fn is_deleted_account(&self) -> bool {
+        self.as_direct() == Some(DELETED_ACI)
+    }
+
+    /// The Signal chat or the deleted accounts' one, which Desktop treats
+    /// alike (`isReservedConversation`, commit 66e6083).
+    pub fn is_reserved(&self) -> bool {
+        self.as_direct().is_some_and(is_reserved_aci)
     }
 
     /// Service id string for direct conversations.
@@ -3360,13 +3384,14 @@ impl AppDb {
     /// the people in your contacts, by name.
     pub async fn people(&self) -> Result<Vec<DirectoryEntry>> {
         let rows = sqlx::query(
-            "SELECT id, title, phone FROM conversations WHERE kind = 'direct' AND blocked = 0 AND title != '' AND id != ?1 \
+            "SELECT id, title, phone FROM conversations WHERE kind = 'direct' AND blocked = 0 AND title != '' AND id NOT IN (?1, ?2) \
              UNION SELECT id, title, phone FROM directory WHERE kind = 'direct' \
                 AND id NOT IN (SELECT id FROM conversations) \
              ORDER BY title COLLATE NOCASE",
         )
-        // The Signal chat isn't someone to add or message.
+        // The reserved chats aren't someone to add or message.
         .bind(&ConversationId::signal().0)
+        .bind(&ConversationId::direct(DELETED_ACI).0)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()

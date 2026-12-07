@@ -45,7 +45,7 @@ impl Actor {
     /// A message or edit `sender` sent us at `sent_at` was stored: its
     /// delivery receipt waits for the batch, if one goes.
     pub(super) async fn queue_delivery_receipt(self: &Rc<Self>, chat: ConversationId, sender: String, sent_at: i64) {
-        if chat.is_signal() || !self.is_accepted(&chat).await {
+        if chat.is_reserved() || !self.is_accepted(&chat).await {
             return;
         }
         self.delivery_receipts.borrow_mut().push(PendingReceipt { chat, sender, sent_at });
@@ -79,7 +79,7 @@ impl Actor {
     /// voice notes, not other audio or videos.
     pub(super) async fn mark_viewed(self: &Rc<Self>, message_id: i64) {
         let Ok(Some(message)) = self.db.message(message_id).await else { return };
-        if message.conversation_id.is_signal() || !message.attachments.iter().any(|a| a.voice) {
+        if message.conversation_id.is_reserved() || !message.attachments.iter().any(|a| a.voice) {
             return;
         }
         match self.db.mark_viewed(message_id).await {

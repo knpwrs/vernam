@@ -701,7 +701,7 @@ fn confirm_clear(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 /// Chats a call can go to: not blocked, not left, not the Signal chat or
 /// Note to Self.
 fn callable(chat: &Conversation) -> bool {
-    !chat.blocked && !chat.left && !chat.id.is_signal() && chat.kind != signal_store::ConversationKind::NoteToSelf
+    !chat.blocked && !chat.left && !chat.id.is_reserved() && chat.kind != signal_store::ConversationKind::NoteToSelf
 }
 
 /// Desktop's new call picker (`CallsNewCall`): chats to call, with a
@@ -786,7 +786,7 @@ fn open_share_link(state: Entity<AppState>, url: String, window: &mut Window, cx
             .read(cx)
             .conversations
             .iter()
-            .filter(|c| !c.blocked && !c.left && !c.id.is_signal())
+            .filter(|c| !c.blocked && !c.left && !c.id.is_reserved())
             .filter(|c| query.is_empty() || c.title.to_lowercase().contains(&query))
             .cloned()
             .collect();
