@@ -9787,6 +9787,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "signal-store"
 version = "0.1.0"
 dependencies = [
