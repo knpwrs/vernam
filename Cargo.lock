@@ -5432,6 +5432,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libjpeg-turbo-rs"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f35f0864a8c1af22a39ff24b3d78c099d16b6fd28aa691166c931b97302d865"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9608,6 +9617,7 @@ dependencies = [
  "imagesize 0.15.0",
  "jpeg-decoder",
  "jpeg-encoder",
+ "libjpeg-turbo-rs",
  "libsignal-account-keys 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.108.8)",
  "libsignal-core 0.1.0 (git+https://github.com/signalapp/libsignal?tag=v0.108.8)",
  "libsignal-keytrans",
@@ -9653,6 +9663,7 @@ dependencies = [
  "usernames",
  "uuid",
  "zkgroup 0.9.0 (git+https://github.com/signalapp/libsignal?tag=v0.108.8)",
+ "zune-jpeg 0.5.15",
 ]
 
 [[package]]
