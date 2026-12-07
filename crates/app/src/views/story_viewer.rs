@@ -97,7 +97,7 @@ pub struct StoryViewer {
     shown_before: Duration,
     paused: bool,
     video: Option<PlayingVideo>,
-    reply: Entity<InputState>,
+    pub(crate) reply: Entity<InputState>,
     /// What the reply box says; set on it when drawn.
     reply_placeholder: SharedString,
     placeholder_shown: SharedString,
@@ -398,15 +398,42 @@ impl StoryViewer {
 
     /// Opens (or with `None`, closes) our story's views and replies; the
     /// story waits while they're open.
-    pub(crate) fn open_views(&mut self, tab: Option<ViewsTab>, cx: &mut Context<Self>) {
+    /// Opening them puts the cursor in a group story's reply box, as
+    /// Desktop's `StoryViewsNRepliesModal` does on open (commit b5cfab0);
+    /// switching tabs leaves it be.
+    pub(crate) fn open_views(&mut self, tab: Option<ViewsTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = self.views_open.is_none() && tab.is_some();
+        // Closing them takes the cursor from the reply box, which goes
+        // with them, back to the viewer, whose keys work again.
+        if tab.is_none() && self.reply.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         self.views_open = tab;
         self.set_paused(tab.is_some(), cx);
+        // Only where the box shows: our story's Views tab hides it
+        // (`render_views`).
+        let box_shown = tab == Some(ViewsTab::Replies) || self.current().is_some_and(|story| story.author.is_some());
+        if opening && box_shown && self.can_reply_to_group(cx) {
+            self.reply.update(cx, |input, cx| input.focus(window, cx));
+        }
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The story shown is a group's we're still in that takes replies, so
+    /// its replies have a reply box (`render_group_composer`).
+    fn can_reply_to_group(&self, cx: &gpui_kit::App) -> bool {
+        let Some(story) = self.current().filter(|story| story.allows_replies) else { return false };
+        let Some(group) = story.group.as_ref() else { return false };
+        self.state.read(cx).conversation(group).is_some_and(|g| !g.left)
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Space and the arrows are typing while the reply box has the
+        // cursor: stopping them here would keep them from it.
+        let typing = self.reply.read(cx).focus_handle(cx).is_focused(window);
         match event.keystroke.key.as_str() {
-            "escape" if self.views_open.is_some() => self.open_views(None, cx),
+            "right" | "left" | "space" if typing => return,
+            "escape" if self.views_open.is_some() => self.open_views(None, window, cx),
             "escape" => cx.emit(ViewerEvent::Close),
             "right" => self.next(cx),
             "left" => self.previous(cx),
@@ -593,8 +620,13 @@ impl StoryViewer {
                 .cursor_pointer()
                 .border_b_2()
                 .border_color(if tab == this { white } else { Hsla { a: 0., ..white } })
-                .on_click(cx.listener(move |v, _, _, cx| {
+                .on_click(cx.listener(move |v, _, window, cx| {
                     v.views_open = Some(this);
+                    // The Views tab hides the reply box: the cursor goes
+                    // back to the viewer, whose keys work again.
+                    if this == ViewsTab::Views && v.reply.read(cx).focus_handle(cx).is_focused(window) {
+                        window.focus(&v.focus, cx);
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -613,7 +645,7 @@ impl StoryViewer {
             .items_center()
             .justify_center()
             .bg(Hsla { h: 0., s: 0., l: 0., a: 0.5 })
-            .on_click(cx.listener(|this, _, _, cx| this.open_views(None, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_views(None, window, cx)))
             .child(
                 div()
                     .id("story-views-sheet")
@@ -711,6 +743,14 @@ impl gpui_kit::Render for StoryViewer {
         };
         let theirs = story.author.is_some();
         let one_to_one = theirs && story.group.is_none() && story.allows_replies;
+        // The reply box keeps the cursor only while it's drawn: after
+        // moving to another story, a tab or the sheet closing, the cursor
+        // goes back to the viewer, whose keys work again.
+        let box_drawn = one_to_one
+            || (self.views_open.is_some_and(|tab| tab == ViewsTab::Replies || theirs) && self.can_reply_to_group(cx));
+        if !box_drawn && self.reply.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         let segments = (0..count).map(|ix| {
             let fill = if ix < self.story { 1. } else if ix == self.story { progress } else { 0. };
             div()
@@ -815,7 +855,7 @@ impl gpui_kit::Render for StoryViewer {
                                 .cursor_pointer()
                                 .text_sm()
                                 .hover(|d| d.bg(Hsla { a: 0.15, ..white }))
-                                .on_click(cx.listener(move |this, _, _, cx| this.open_views(Some(tab), cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.open_views(Some(tab), window, cx)))
                                 .child(label),
                         )
                     })
@@ -838,7 +878,7 @@ impl gpui_kit::Render for StoryViewer {
                                 .cursor_pointer()
                                 .text_sm()
                                 .hover(|d| d.bg(Hsla { a: 0.15, ..white }))
-                                .on_click(cx.listener(|this, _, _, cx| this.open_views(Some(ViewsTab::Replies), cx)))
+                                .on_click(cx.listener(|this, _, window, cx| this.open_views(Some(ViewsTab::Replies), window, cx)))
                                 .child(label),
                         )
                     })

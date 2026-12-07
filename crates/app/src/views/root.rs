@@ -1108,6 +1108,9 @@ mod tests {
         let viewer = root.read_with(&cx, |r, _| r.story_viewer.as_ref().map(|(v, _)| v.clone())).unwrap();
         click(&mut cx, "story-group-replies");
         wait(&mut cx, "the reply box", &|cx| cx.debug_bounds("story-group-composer").is_some());
+        // The cursor is in it (Desktop commit b5cfab0).
+        let reply = viewer.read_with(&cx, |v, _| v.reply.clone());
+        assert!(cx.update(|window, cx| reply.read(cx).focus_handle(cx).is_focused(window)), "the reply box has the cursor");
         let story_id = state.read_with(&cx, |s, _| s.story_groups().into_iter().find(|g| g.chat == hikers).unwrap().stories[0].id);
         let replies = |cx: &VisualTestContext| {
             state.read_with(cx, |s, _| s.stories.iter().find(|st| st.id == story_id).map(|st| st.replies.clone()).unwrap_or_default())
