@@ -49,6 +49,9 @@ pub(crate) struct RemoteProfile {
     /// Our own profile's payment address, kept as the server has it
     /// (encrypted) so a write keeps it, as Desktop does.
     pub payment_address: Option<String>,
+    /// Their devices all take a private reply to a group message (the
+    /// profile's `replyPrivately` capability, Desktop commit 0a01c0b).
+    pub reply_privately: bool,
 }
 
 /// The version of `key` for `aci` as the profile endpoints take it: hex.
@@ -69,6 +72,26 @@ pub(crate) async fn fetch(manager: &SignalManager, aci: Aci, key: ProfileKey) ->
         .error_for_status()?;
     let json: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
     Ok(decode(&json, key))
+}
+
+/// Their profile's `replyPrivately` capability, from an unversioned
+/// fetch, which needs no profile key (Desktop's `getProfile` without
+/// one reads capabilities the same way).
+pub(crate) async fn fetch_reply_privately(manager: &SignalManager, aci: Aci) -> anyhow::Result<bool> {
+    let service = crate::storage::push_service(manager)?;
+    let uuid: presage::libsignal_service::prelude::Uuid = aci.into();
+    let response = service
+        .request(reqwest::Method::GET, Endpoint::service(format!("/v1/profile/{uuid}")), HttpAuthOverride::NoOverride)?
+        .send()
+        .await?
+        .error_for_status()?;
+    let json: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+    Ok(reply_privately(&json))
+}
+
+/// Whether a profile response names the `replyPrivately` capability.
+fn reply_privately(json: &serde_json::Value) -> bool {
+    json["capabilities"]["replyPrivately"].as_bool() == Some(true)
 }
 
 /// A profile response decrypted with their key. Fields that don't decrypt
@@ -103,6 +126,7 @@ pub(crate) fn decode(json: &serde_json::Value, key: ProfileKey) -> RemoteProfile
         },
         badges,
         payment_address: json["paymentAddress"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
+        reply_privately: reply_privately(json),
     }
 }
 
@@ -581,6 +605,16 @@ mod tests {
         );
         // Undecryptable or missing fields stay empty.
         assert_eq!(profile.profile.given_name, "");
+    }
+
+    #[test]
+    fn the_reply_privately_capability_is_read() {
+        // Desktop's `OBSERVED_CAPABILITY_KEYS` (commit 0a01c0b).
+        let with = serde_json::json!({ "capabilities": { "replyPrivately": true, "storage": true } });
+        assert!(decode(&with, key()).reply_privately);
+        let without = serde_json::json!({ "capabilities": { "storage": true } });
+        assert!(!decode(&without, key()).reply_privately);
+        assert!(!decode(&serde_json::json!({}), key()).reply_privately);
     }
 
     #[test]

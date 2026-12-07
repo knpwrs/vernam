@@ -34,6 +34,8 @@ pub struct LinkCapabilities {
     /// while the account already has it on any existing device.
     pub spqr: bool,
     pub username_change_sync_message: bool,
+    /// Can take a private reply to a group message (Desktop commit 0a01c0b).
+    pub reply_privately: bool,
 }
 
 // https://github.com/signalapp/Signal-Desktop/blob/1e57db6aa4786dcddc944349e4894333ac2ffc9e/ts/textsecure/WebAPI.ts#L1287
@@ -43,6 +45,7 @@ impl Default for LinkCapabilities {
             attachment_backfill: false,
             spqr: true,
             username_change_sync_message: true,
+            reply_privately: true,
         }
     }
 }

@@ -2588,6 +2588,7 @@ async fn seed_profiles(db: &AppDb, data_dir: &Path) -> signal_store::Result<()> 
             badges,
         };
         db.save_fetched_profile(aci(id), &profile, at).await?;
+        db.set_setting(&format!("{}{}", crate::SETTING_REPLY_PRIVATELY, aci(id)), "1").await?;
     }
     db.replace_usernames(&[(aci(MAYA).into(), "maya.42".into())]).await?;
     // The stranger's request: a profile with Maya's name, not in our

@@ -2608,6 +2608,8 @@ async fn set_account_attributes<S: Store>(
                 spqr: true,
                 profiles_v2: false,
                 username_change_sync_message: true,
+                // signal-gpui: Desktop advertises it (commit 0a01c0b).
+                reply_privately: true,
             }),
             discoverable_by_phone_number: true,
             recovery_password: None,

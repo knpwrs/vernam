@@ -59,6 +59,11 @@ pub const AVATAR_DATA_DIR: &str = "avatar-data";
 /// Settings key: `"true"` when read receipts are on: sent, and others'
 /// shown. See [`AccountSetting`] for where it comes from and its default.
 pub const SETTING_READ_RECEIPTS: &str = "read_receipts";
+/// Prefix of the setting, per person (`<prefix><service id>`), that is
+/// "1" when their last fetched profile had the `replyPrivately`
+/// capability and "0" when it didn't (Desktop keeps a profile's
+/// capabilities on the conversation, `profiles.preload`, commit 0a01c0b).
+pub const SETTING_REPLY_PRIVATELY: &str = "capability.reply_privately.";
 /// Settings key: `"true"` when typing indicators are on: sent, and others'
 /// shown.
 pub const SETTING_TYPING_INDICATORS: &str = "typing_indicators";

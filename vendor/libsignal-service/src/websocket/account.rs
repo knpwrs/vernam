@@ -93,6 +93,9 @@ pub struct DeviceCapabilities {
     pub profiles_v2: bool,
     #[serde(default)]
     pub username_change_sync_message: bool,
+    /// Can take a private reply to a group message (Desktop commit 0a01c0b).
+    #[serde(default)]
+    pub reply_privately: bool,
 }
 
 impl Default for DeviceCapabilities {
@@ -104,6 +107,7 @@ impl Default for DeviceCapabilities {
             spqr: true,
             profiles_v2: false,
             username_change_sync_message: false,
+            reply_privately: false,
         }
     }
 }

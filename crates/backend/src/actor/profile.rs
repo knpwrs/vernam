@@ -43,6 +43,9 @@ impl Actor {
     /// Saves what a profile fetch said: name, about, badges and the badges'
     /// descriptions.
     pub(super) async fn save_remote_profile(&self, sid: &str, remote: &profiles::RemoteProfile) {
+        if sid != self.self_aci() {
+            self.save_reply_privately(sid, remote.reply_privately).await;
+        }
         if let Err(error) = self.db.save_badges(&remote.badges).await {
             warn!(%error, "failed to save badges");
         }
@@ -71,11 +74,25 @@ impl Actor {
         }
     }
 
+    /// Keeps their profile's `replyPrivately` capability
+    /// ([`crate::SETTING_REPLY_PRIVATELY`]).
+    async fn save_reply_privately(&self, sid: &str, capable: bool) {
+        let key = format!("{}{sid}", crate::SETTING_REPLY_PRIVATELY);
+        let value = if capable { "1" } else { "0" };
+        if self.db.setting(&key).await.ok().flatten().as_deref() != Some(value)
+            && let Err(error) = self.db.set_setting(&key, value).await
+        {
+            warn!(%error, "failed to save a profile's capabilities");
+        }
+    }
+
     /// `Command::LoadProfile`: their profile and photo, fetched again unless
     /// that was done in the last five minutes.
     pub(super) async fn load_profile(self: Rc<Self>, sid: String) {
         let Some(aci) = Aci::parse_from_service_id_string(&sid) else { return };
-        if sid == signal_store::SIGNAL_ACI {
+        // Neither reserved account has a profile (Desktop's `profiles`,
+        // `isReservedServiceId`, commit 66e6083).
+        if signal_store::is_reserved_aci(&sid) {
             return;
         }
         {
@@ -95,7 +112,15 @@ impl Actor {
         let sid = aci.service_id_string();
         let ours = sid == self.self_aci();
         let key = if ours { Some(self.our_profile_key(&manager).await) } else { self.profile_key_of(&ServiceId::from(aci)).await };
-        let Some(key) = key else { return };
+        let Some(key) = key else {
+            // Without their key only the capabilities can be read, which a
+            // private reply needs (Desktop commit 0a01c0b).
+            match profiles::fetch_reply_privately(&manager, aci).await {
+                Ok(capable) => self.save_reply_privately(&sid, capable).await,
+                Err(error) => debug!(error = %format!("{error:#}"), "unversioned profile fetch failed"),
+            }
+            return;
+        };
         let remote = match profiles::fetch(&manager, aci, key).await {
             Ok(remote) => remote,
             Err(error) => return debug!(error = %format!("{error:#}"), "profile fetch failed"),

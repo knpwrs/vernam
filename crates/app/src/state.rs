@@ -2830,6 +2830,40 @@ impl AppState {
             return;
         }
         let Some(author) = message.author.clone() else { return };
+        // Desktop's `replyPrivately` refuses an author whose profile lacks
+        // the `replyPrivately` capability (commit 0a01c0b). One whose
+        // profile we haven't read is refused too, as there; unlike Desktop
+        // this also asks for their profile, so a later try can go ahead.
+        let db = self.backend.db().clone();
+        let key = format!("{}{author}", signal_backend::SETTING_REPLY_PRIVATELY);
+        let read = self.backend.spawn(async move { db.setting(&key).await });
+        cx.spawn(async move |this, cx| {
+            let capable = read.await;
+            let refused = "This person is on a version of Signal that does not support direct replies";
+            let _ = this.update(cx, |this, cx| match capable {
+                // Checked again: its author may have been blocked, or the
+                // group left, while the setting was read.
+                Ok(Some(value)) if value == "1" => {
+                    if this.can_reply_privately(&message) {
+                        this.open_private_reply(author, message, cx)
+                    }
+                }
+                Ok(Some(_)) => {
+                    tracing::warn!("reply privately: the author's profile lacks the capability");
+                    cx.emit(AppEvent::Info(refused.into()));
+                }
+                Ok(None) => {
+                    tracing::warn!("reply privately: the author's profile hasn't been read; asking for it");
+                    this.send(Command::LoadProfile { service_id: author });
+                    cx.emit(AppEvent::Info(refused.into()));
+                }
+                Err(error) => this.report_error(format!("Couldn't reply privately: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_private_reply(&mut self, author: String, message: signal_store::Message, cx: &mut Context<Self>) {
         let chat = ConversationId::direct(&author);
         let entry = signal_store::DirectoryEntry {
             id: chat.clone(),

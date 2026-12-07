@@ -9031,7 +9031,44 @@ mod tests {
             assert!(!s.can_reply_privately(&in_chat), "not in a group");
             assert!(!s.can_reply_privately(&Message { deleted: true, ..theirs.clone() }), "deleted");
         });
+        // Desktop refuses an author without the `replyPrivately`
+        // capability (commit 0a01c0b), with a toast.
+        let key = format!("{}{}", signal_backend::SETTING_REPLY_PRIVATELY, &JORDAN[2..]);
+        let db = backend.db().clone();
+        let set = |value: &'static str| {
+            let (db, key) = (db.clone(), key.clone());
+            futures::executor::block_on(backend.spawn(async move { db.set_setting(&key, value).await })).unwrap();
+        };
+        set("0");
+        let toasts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let _watch = cx.update(|_, cx| {
+            let toasts = toasts.clone();
+            cx.subscribe(&state, move |_, event, _| {
+                if let crate::state::AppEvent::Info(text) = event {
+                    toasts.borrow_mut().push(text.to_string());
+                }
+            })
+        });
+        let before = state.read_with(&cx, |s, _| s.selected.clone());
         state.update(&mut cx, |s, cx| s.reply_privately(theirs.clone(), cx));
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if !toasts.borrow().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*toasts.borrow(), ["This person is on a version of Signal that does not support direct replies"]);
+        assert_eq!(state.read_with(&cx, |s, _| s.selected.clone()), before, "nothing opened");
+        set("1");
+        state.update(&mut cx, |s, cx| s.reply_privately(theirs.clone(), cx));
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if state.read_with(&cx, |s, _| s.selected.clone()) == Some(ConversationId(JORDAN.into())) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(state.read_with(&cx, |s, _| s.selected.clone()), Some(ConversationId(JORDAN.into())));
         // His chat's view (as the window makes it) replies to the message.
         let jordan = cx.update(|window, cx| {

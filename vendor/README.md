@@ -98,6 +98,8 @@ Changes:
   `requiredProtocolVersion` when the caller set one (a poll's `POLLS`, a
   view-once message's `VIEW_ONCE_VIDEO`) and fills in 0 only when it's
   unset. Upstream always wrote 0 over it.
+- `src/manager/registered.rs`, `src/manager/confirmation.rs`: the device's
+  capabilities include `replyPrivately`, as Desktop's since commit 0a01c0b.
 
 ## libsignal-service
 
@@ -215,3 +217,6 @@ this revision on 2026-11-05. Changes:
   only, as Desktop writes them since it retired `binaryServiceId` (commit
   338f5ff), and a view-once message's transcript carries no attachments, as
   Desktop's (commit 1e2167c): our other devices can't view it.
+- `src/push_service/linking.rs`, `src/websocket/account.rs`: the
+  `replyPrivately` capability (Desktop commit 0a01c0b), advertised when
+  linking and read from other people's profiles.
