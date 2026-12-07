@@ -31,6 +31,7 @@ made-up config; the fetch hasn't been run against Signal's server.
 | `keyTransparency` | Key transparency checks in safety numbers. | Follows `desktop.keyTransparency.prod`. See "Key transparency" below. |
 | `disappearingCalls` | Call notices follow the chat's disappearing timer. | Done, always on: a call's notice takes the chat's timer and counts down once it's seen and the call is over (`signal_store::call_history`). |
 | `remoteMute.send` | Muting someone in a group call. | Done, always on (`Command::RemoteMute`). |
+| `calling.smartFlushing` | The value of WebRTC's `WebRTC-Audio-NetEqSmartFlushing` field trial (Desktop commit f3b7a60), not a version flag. | Follows the config when a call manager starts (`signal_calls::field_trials`), on top of the field trials RingRTC's Desktop wrapper always sets, which we now set too. Unit tested; not tried in a real call. |
 
 ### Limits (`global.*`), with Desktop's defaults
 

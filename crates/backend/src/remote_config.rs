@@ -179,6 +179,12 @@ impl RemoteConfig {
         }
     }
 
+    /// `desktop.calling.smartFlushing`: WebRTC's NetEq smart flushing field
+    /// trial value, when set (Desktop commit f3b7a60).
+    pub fn calling_smart_flushing(&self) -> Option<&str> {
+        self.value("desktop.calling.smartFlushing").filter(|v| !v.is_empty())
+    }
+
     // -------------------------------------------------------------- limits
 
     /// How long after sending you can delete for everyone, in millis

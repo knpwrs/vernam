@@ -404,17 +404,19 @@ pub struct Calls {
 impl Calls {
     /// Starts RingRTC's audio device module (devices are chosen as each
     /// call starts, [`Calls::use_devices`]) and sets up the call manager. `emit` is called from
-    /// RingRTC's threads.
+    /// RingRTC's threads. `smart_flushing` is the remote config's
+    /// `desktop.calling.smartFlushing` ([`field_trials`]).
     pub fn new(
         emit: impl Fn(CallEvent) + Send + Sync + 'static,
         self_aci: &str,
+        smart_flushing: Option<&str>,
         local: FrameSlot,
         remote: FrameSlot,
         group_frames: GroupFrames,
     ) -> anyhow::Result<Self> {
         let emit: Emit = Arc::new(emit);
         let handler = Handler { emit: emit.clone() };
-        let mut factory = PeerConnectionFactory::new(&pcf::AudioConfig::default(), false, "", None)
+        let mut factory = PeerConnectionFactory::new(&pcf::AudioConfig::default(), false, &field_trials(smart_flushing), None)
             .map_err(|e| anyhow!("{e}"))
             .context("starting WebRTC")?;
         // RingRTC 2.73's audio device module lists the devices on its own
@@ -912,8 +914,49 @@ pub fn offer_age(server_timestamp_ms: u64, now_ms: u64) -> Duration {
     Duration::from_millis(now_ms.saturating_sub(server_timestamp_ms))
 }
 
+/// WebRTC's field trials, as RingRTC's own Desktop wrapper builds them
+/// (`src/node/ringrtc/Service.ts` in RingRTC v2.77.0, `createCallEndpoint`):
+/// its defaults, then what Desktop's `calling.preload.ts` adds, which is
+/// only `WebRTC-Audio-NetEqSmartFlushing` from the remote config's
+/// `desktop.calling.smartFlushing` (Desktop commit f3b7a60). An empty value
+/// keeps the default, as Desktop's falsy check does.
+pub fn field_trials(smart_flushing: Option<&str>) -> String {
+    let mut trials = vec![
+        ("RingRTC-AnyAddressPortsKillSwitch", "Enabled"),
+        ("RingRTC-PruneTurnPorts", "Enabled"),
+        ("WebRTC-Audio-NetEqSmartFlushing", "enabled:false"),
+        (
+            "WebRTC-Bwe-ProbingConfiguration",
+            "skip_if_est_larger_than_fraction_of_max:0.99,probe_max_allocation_without_alr:false",
+        ),
+        ("WebRTC-IncreaseIceCandidatePriorityHostSrflx", "Enabled"),
+    ];
+    // A value that would end the trial early ('/') or the C string (NUL)
+    // is ignored, keeping the default.
+    if let Some(value) = smart_flushing.filter(|v| !v.is_empty() && !v.contains(['/', '\0'])) {
+        trials[2].1 = value;
+    }
+    trials.iter().map(|(key, value)| format!("{key}/{value}/")).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn field_trials_follow_ringrtcs_desktop_wrapper() {
+        let defaults = super::field_trials(None);
+        assert_eq!(
+            defaults,
+            "RingRTC-AnyAddressPortsKillSwitch/Enabled/RingRTC-PruneTurnPorts/Enabled/\
+             WebRTC-Audio-NetEqSmartFlushing/enabled:false/\
+             WebRTC-Bwe-ProbingConfiguration/skip_if_est_larger_than_fraction_of_max:0.99,probe_max_allocation_without_alr:false/\
+             WebRTC-IncreaseIceCandidatePriorityHostSrflx/Enabled/"
+        );
+        assert_eq!(super::field_trials(Some("")), defaults);
+        let on = super::field_trials(Some("enabled:true"));
+        assert!(on.contains("WebRTC-Audio-NetEqSmartFlushing/enabled:true/"), "{on}");
+        assert!(!on.contains("enabled:false"));
+    }
+
     use super::*;
 
     #[test]

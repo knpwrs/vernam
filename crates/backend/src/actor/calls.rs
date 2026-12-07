@@ -89,7 +89,8 @@ impl Actor {
         let emit = move |event: CallEvent| {
             let _ = events.unbounded_send(event);
         };
-        match signal_calls::Calls::new(emit, &me, self.video.local.clone(), self.video.remote.clone(), self.video.group.clone()) {
+        let config = crate::remote_config::current();
+        match signal_calls::Calls::new(emit, &me, config.calling_smart_flushing(), self.video.local.clone(), self.video.remote.clone(), self.video.group.clone()) {
             Ok(mut calls) => {
                 // The devices chosen in Settings (read ahead, in `load_call_choices`).
                 let choices = self.call_choices.borrow().clone();
