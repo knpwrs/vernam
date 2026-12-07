@@ -1078,11 +1078,7 @@ impl AppState {
         // its chat unread, so a read chat may have one not yet seen.
         notifier.remove_in_chats(&read, loaded_at, move |id| if first { id.contains(":react-") } else { id == INCOMING_CALL_NOTIFICATION });
         self.unread_chats = Some(unread);
-        // As Desktop: unread messages in unmuted chats, and one per chat marked unread.
-        let badge: usize = all()
-            .filter(|c| !c.muted)
-            .map(|c| if c.unread_count == 0 && c.marked_unread { 1 } else { c.unread_count as usize })
-            .sum();
+        let badge: usize = all().map(|c| badge_count(c) as usize).sum();
         notifier.set_badge(badge);
         self.drop_read_message_notifications(cx);
     }
@@ -2695,11 +2691,7 @@ impl AppState {
 
     /// Desktop's Chats tab badge: unread messages, and chats marked unread.
     pub fn unread_chats_badge(&self) -> u32 {
-        self.conversations
-            .iter()
-            .filter(|c| !c.muted)
-            .map(|c| if c.unread_count > 0 { c.unread_count } else { u32::from(c.marked_unread) })
-            .sum()
+        self.conversations.iter().map(badge_count).sum()
     }
 
     /// Saves your Giphy API key.
@@ -3826,6 +3818,40 @@ mod notification_id_tests {
         let before = std::collections::HashSet::from([id("d:moving")]);
         let found = chats_read_since(chats.iter().map(|(c, u)| (c, *u)), Some(&before), &shown);
         assert!(found.unread.contains(&id("d:moving")));
+    }
+}
+
+/// What a chat adds to the unread badges, as Desktop's `countUnreadStats`:
+/// its unread messages, or one when it's marked unread; nothing when it's
+/// muted, a group we left, or blocked (`_canCountConversation`, which skips
+/// blocked chats from commit e0b7792).
+pub(crate) fn badge_count(chat: &signal_store::Conversation) -> u32 {
+    if chat.muted || chat.left || chat.blocked {
+        return 0;
+    }
+    if chat.unread_count > 0 { chat.unread_count } else { u32::from(chat.marked_unread) }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    #[test]
+    fn badges_skip_muted_left_and_blocked_chats() {
+        let chat = |unread: u32| {
+            let person = crate::views::message_request::ReviewPerson {
+                aci: "a".into(),
+                name: "Maya Chen".into(),
+                phone: None,
+                shared_groups: Vec::new(),
+                chat: None,
+            };
+            signal_store::Conversation { unread_count: unread, ..person.chat_or_new() }
+        };
+        assert_eq!(super::badge_count(&chat(3)), 3);
+        assert_eq!(super::badge_count(&signal_store::Conversation { marked_unread: true, ..chat(0) }), 1);
+        assert_eq!(super::badge_count(&signal_store::Conversation { marked_unread: true, ..chat(2) }), 2);
+        assert_eq!(super::badge_count(&signal_store::Conversation { muted: true, ..chat(3) }), 0);
+        assert_eq!(super::badge_count(&signal_store::Conversation { left: true, ..chat(3) }), 0);
+        assert_eq!(super::badge_count(&signal_store::Conversation { blocked: true, ..chat(3) }), 0);
     }
 }
 

@@ -28,8 +28,7 @@ pub fn chats_in<'a>(state: &'a AppState, folder: &ChatFolder) -> Vec<&'a Convers
 pub fn unread_count(state: &AppState, folder: &ChatFolder) -> u32 {
     chats_in(state, folder)
         .into_iter()
-        .filter(|c| !c.muted)
-        .map(|c| if c.unread_count > 0 { c.unread_count } else { u32::from(c.marked_unread) })
+        .map(crate::state::badge_count)
         .sum()
 }
 
