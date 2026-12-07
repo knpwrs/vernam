@@ -409,9 +409,9 @@ fn pin_for(id: &ConversationId) -> Option<PinnedConversation> {
         PinnedId::GroupMasterKey(key)
     } else {
         let sid = ServiceId::parse_from_service_id_string(id.as_direct()?)?;
-        // Readers prefer the binary form; the string is for older clients.
+        // Only the binary form, as Desktop writes since it retired
+        // `binaryServiceId` (commit 338f5ff, `storageRecordOps`).
         PinnedId::Contact(pinned_conversation::Contact {
-            service_id: sid.service_id_string(),
             service_id_binary: sid.service_id_binary(),
             ..Default::default()
         })
@@ -807,7 +807,7 @@ async fn write_account_with(
 const RECORD_STORY_LIST: u32 = 5; // StorageRecord.storyDistributionList
 // StoryDistributionListRecord's fields, all but `identifier` (1).
 const LIST_NAME: u32 = 2;
-const LIST_MEMBERS: u32 = 3;
+// 3 is the members as strings, which we no longer write (Desktop commit 338f5ff).
 const LIST_DELETED_AT: u32 = 4;
 const LIST_ALLOWS_REPLIES: u32 = 5;
 const LIST_IS_BLOCK_LIST: u32 = 6;
@@ -816,8 +816,8 @@ const LIST_MEMBERS_BINARY: u32 = 7;
 /// Sets a story list record's name, members, replies and block list (or
 /// marks it deleted, at `deleted_at` unix millis, as Desktop's
 /// `deleteDistributionList` does: no name, no members), keeping its
-/// identifier and any fields this client doesn't know. Members go in both
-/// forms, as the pins do. `Ok(None)` when nothing changes.
+/// identifier and any fields this client doesn't know. Members go in binary
+/// only, as Desktop writes them. `Ok(None)` when nothing changes.
 pub(crate) fn edit_story_list(record: &[u8], list: &crate::StoryList, deleted_at: u64) -> anyhow::Result<Option<Vec<u8>>> {
     let edited = edit_inner(record, RECORD_STORY_LIST, |inner| {
         let fields = wire::fields(inner).context("malformed story list record")?;
@@ -834,9 +834,8 @@ pub(crate) fn edit_story_list(record: &[u8], list: &crate::StoryList, deleted_at
         if !deleted && !list.name.is_empty() {
             wire::put_len(&mut out, LIST_NAME, list.name.as_bytes());
         }
-        for member in &members {
-            wire::put_len(&mut out, LIST_MEMBERS, member.service_id_string().as_bytes());
-        }
+        // Members only in binary, as Desktop since it retired
+        // `binaryServiceId` (commit 338f5ff).
         if deleted {
             wire::put_varint_field(&mut out, LIST_DELETED_AT, deleted_at);
         }
@@ -1226,8 +1225,9 @@ fn chat_recipient(chat: &ConversationId) -> Option<presage::proto::Recipient> {
         Some(key) => Identifier::GroupMasterKey(key),
         None => {
             let sid = ServiceId::parse_from_service_id_string(chat.as_direct()?)?;
+            // Only the binary form, as Desktop (commit 338f5ff).
             Identifier::Contact(Contact {
-                service_id: sid.service_id_string(),
+                service_id: String::new(),
                 e164: String::new(),
                 service_id_binary: sid.service_id_binary(),
             })
@@ -1349,8 +1349,8 @@ fn new_chat_record(conversation: &ConversationId) -> Option<(IdentifierType, Vec
         }
         None => {
             let aci = Aci::parse_from_service_id_string(conversation.as_direct()?)?;
+            // Only the binary form, as Desktop (commit 338f5ff).
             let contact = ContactRecord {
-                aci: aci.service_id_string(),
                 aci_binary: aci.service_id_binary(),
                 ..Default::default()
             };
@@ -2374,8 +2374,8 @@ mod tests {
         let decoded = decode(&edited);
         assert_eq!(decoded.identifier, id.as_bytes());
         assert_eq!(decoded.name, "Close friends");
-        assert_eq!(decoded.recipient_service_ids, [ACI, other]);
-        assert_eq!(story_list_members(&decoded), [ACI, other], "the binary forms too");
+        assert!(decoded.recipient_service_ids.is_empty(), "binary only, as Desktop");
+        assert_eq!(story_list_members(&decoded), [ACI, other]);
         assert!(!decoded.allows_replies && !decoded.is_block_list);
         assert!(edited.windows(17).any(|w| w == b"future list field"));
         assert_eq!(story_list(&decoded).unwrap(), crate::StoryList { members: vec![ACI.into(), other.into()], ..list.clone() });
@@ -2550,9 +2550,9 @@ mod tests {
         assert!(edit_chat_folder(&edited, &folder).unwrap().is_none(), "already so");
         let Some(Record::ChatFolder(written)) = StorageRecord::decode(edited.as_slice()).unwrap().record else { panic!() };
         assert_eq!(chat_folder(&written), Some(folder));
-        // Desktop's recipients: the service id in both forms, or the key.
+        // Desktop's recipients: the binary service id only, or the key.
         let contact = written.included_recipients[0].identifier.clone();
-        assert!(matches!(contact, Some(presage::proto::recipient::Identifier::Contact(c)) if c.service_id == aci && c.service_id_binary.len() == 16));
+        assert!(matches!(contact, Some(presage::proto::recipient::Identifier::Contact(c)) if c.service_id.is_empty() && c.service_id_binary.len() == 16));
         let inner = wire::fields(&edited).unwrap()[0].payload.unwrap().to_vec();
         assert!(wire::fields(&inner).unwrap().iter().any(|f| f.number == 99 && f.varint == Some(5)), "unknown field kept");
         // Without a 16-byte id it isn't a folder.

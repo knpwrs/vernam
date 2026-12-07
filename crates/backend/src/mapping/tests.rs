@@ -10,7 +10,6 @@ use presage::proto::{
 };
 use signal_store::{ConversationId, DeliveryStatus, Direction};
 
-use crate::remote_config::RemoteConfig;
 
 use super::*;
 
@@ -577,12 +576,9 @@ fn mentions_round_trip_through_placeholders() {
     assert_eq!(&text[spans[1].start..spans[1].start + spans[1].len], "@Bob");
     assert_eq!(spans[1].aci, BOB);
     // UTF-16: "hi " 3, placeholder 1, " and " 5, the waving hand 2, space 1.
-    let ranges = mention_ranges(body, &acis, &RemoteConfig::default());
+    let ranges = mention_ranges(body, &acis);
     assert_eq!(ranges.iter().map(|r| r.start.unwrap()).collect::<Vec<_>>(), vec![3, 12]);
-    assert_eq!(mentions(&ranges), acis);
-    // With `binaryServiceId` on, the binary field, read back the same.
-    let binary = RemoteConfig::from_pairs([("desktop.binaryServiceId.prod", "8.0.0")]);
-    let ranges = mention_ranges(body, &acis, &binary);
+    // The binary field, read back the same.
     assert!(matches!(ranges[0].associated_value, Some(body_range::AssociatedValue::MentionAciBinary(_))));
     assert_eq!(mentions(&ranges), acis);
     // And back, for sending again.
@@ -1569,16 +1565,13 @@ fn message_request_answers_from_our_other_devices() {
 fn message_request_syncs_we_send_name_the_chat_as_desktop() {
     use signal_store::MessageRequestResponse;
     let alice = presage::libsignal_service::protocol::Aci::parse_from_service_id_string(ALICE).unwrap();
-    let binary = message_request_sync(Some(ALICE), None, MessageRequestResponse::Accept, true);
+    let binary = message_request_sync(Some(ALICE), None, MessageRequestResponse::Accept);
     assert_eq!(binary.thread_aci_binary, Some(uuid::Uuid::from(alice).into_bytes().to_vec()));
     assert_eq!((binary.thread_aci.as_deref(), binary.r#type), (None, Some(1)));
-    let string = message_request_sync(Some(ALICE), None, MessageRequestResponse::Spam, false);
-    assert_eq!((string.thread_aci.as_deref(), string.thread_aci_binary.as_deref(), string.r#type), (Some(ALICE), None, Some(5)));
-    let group = message_request_sync(None, Some(vec![7; 32]), MessageRequestResponse::Block, true);
+    let group = message_request_sync(None, Some(vec![7; 32]), MessageRequestResponse::Block);
     assert_eq!((group.group_id, group.thread_aci, group.thread_aci_binary), (Some(vec![7; 32]), None, None));
     // What we send reads back as the same chat and answer.
     assert_eq!(message_request_thread(&binary), Some(ThreadRef::Direct(ALICE.into())));
-    assert_eq!(message_request_thread(&string), Some(ThreadRef::Direct(ALICE.into())));
 }
 
 #[test]

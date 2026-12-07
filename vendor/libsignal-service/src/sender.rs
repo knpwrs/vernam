@@ -1496,9 +1496,9 @@ where
                         ..
                     } = sent;
                     UnidentifiedDeliveryStatus {
-                        destination_service_id: Some(
-                            recipient.service_id_string(),
-                        ),
+                        // signal-gpui: the binary form only, as Signal
+                        // Desktop writes it (commit 338f5ff).
+                        destination_service_id: None,
                         destination_service_id_binary: Some(
                             recipient.service_id_binary(),
                         ),
@@ -1511,8 +1511,7 @@ where
                 .collect();
         Some(ContentBody::SynchronizeMessage(SyncMessage {
             content: Some(sync_message::Content::Sent(sync_message::Sent {
-                destination_service_id: recipient
-                    .map(ServiceId::service_id_string),
+                destination_service_id: None,
                 destination_service_id_binary: recipient
                     .map(ServiceId::service_id_binary),
                 destination_e164: None,

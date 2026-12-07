@@ -270,19 +270,18 @@ pub fn message_request_thread(sync: &sync_message::MessageRequestResponse) -> Op
 
 /// The `MessageRequestResponse` sync for our answer (Desktop's
 /// `getMessageRequestResponseSync`): a group by its id, a person by ACI,
-/// as a raw UUID with `binary` (the remote config's `binaryServiceId`),
+/// as a raw UUID (Desktop retired the `binaryServiceId` flag, commit 338f5ff),
 /// else as a string.
 pub fn message_request_sync(
     aci: Option<&str>,
     group_id: Option<Vec<u8>>,
     response: signal_store::MessageRequestResponse,
-    binary: bool,
 ) -> sync_message::MessageRequestResponse {
     use presage::libsignal_service::protocol::Aci;
     let aci = aci.and_then(Aci::parse_from_service_id_string);
     sync_message::MessageRequestResponse {
-        thread_aci: aci.filter(|_| !binary).map(|a| a.service_id_string()),
-        thread_aci_binary: aci.filter(|_| binary).map(|a| uuid::Uuid::from(a).into_bytes().to_vec()),
+        thread_aci: None,
+        thread_aci_binary: aci.map(|a| uuid::Uuid::from(a).into_bytes().to_vec()),
         group_id,
         r#type: Some(response.to_wire() as i32),
     }
@@ -2141,13 +2140,8 @@ pub fn placeholders_for(body: &str, spans: &[signal_store::MentionSpan]) -> (Str
 
 /// Signal's mention ranges for a body with a placeholder per mention
 /// (`acis` in order): one UTF-16 position each, length 1, naming the
-/// person in the string or binary field as `config` says (Desktop's
-/// `toBodyRange`).
-pub fn mention_ranges(
-    body: &str,
-    acis: &[String],
-    config: &crate::remote_config::RemoteConfig,
-) -> Vec<presage::proto::BodyRange> {
+/// person in the binary field (Desktop's `toBodyRange`).
+pub fn mention_ranges(body: &str, acis: &[String]) -> Vec<presage::proto::BodyRange> {
     use crate::remote_config::WireServiceId;
     use presage::proto::body_range::AssociatedValue;
     let mut ranges = Vec::new();
@@ -2160,7 +2154,7 @@ pub fn mention_ranges(
             ranges.push(presage::proto::BodyRange {
                 start: Some(utf16),
                 length: Some(1),
-                associated_value: Some(match config.wire_service_id(aci) {
+                associated_value: Some(match crate::remote_config::wire_service_id(aci) {
                     WireServiceId::String(s) => AssociatedValue::MentionAci(s),
                     WireServiceId::Binary(b) => AssociatedValue::MentionAciBinary(b),
                 }),

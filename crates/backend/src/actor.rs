@@ -3855,7 +3855,7 @@ impl Actor {
                 let params = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(key));
                 Identifier::ThreadGroupId(params.get_group_identifier().to_vec())
             }
-            None => match crate::remote_config::current().wire_service_id(conversation.as_direct()?) {
+            None => match crate::remote_config::wire_service_id(conversation.as_direct()?) {
                 WireServiceId::String(s) => Identifier::ThreadServiceId(s),
                 WireServiceId::Binary(b) => Identifier::ThreadServiceIdBinary(b),
             },
@@ -3868,8 +3868,7 @@ impl Actor {
         presage::proto::AddressableMessage {
             sent_timestamp: Some(message.sent_at as u64),
             author: Some(
-                match crate::remote_config::current()
-                    .wire_service_id(message.author.as_deref().unwrap_or(&self.self_aci()))
+                match crate::remote_config::wire_service_id(message.author.as_deref().unwrap_or(&self.self_aci()))
                 {
                     WireServiceId::String(s) => Author::AuthorServiceId(s),
                     WireServiceId::Binary(b) => Author::AuthorServiceIdBinary(b),
@@ -3983,15 +3982,14 @@ impl Actor {
         self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id });
         self.emit(Event::ConversationsChanged);
         let self_aci = self.self_aci();
-        let config = crate::remote_config::current();
-        let mut body_ranges = mapping::mention_ranges(&wire_body, &mentions, &config);
+        let mut body_ranges = mapping::mention_ranges(&wire_body, &mentions);
         body_ranges.extend(mapping::style_ranges(&wire_styles));
         let mut data = DataMessage {
             body_ranges,
             body: Some(wire_body),
             timestamp: Some(timestamp),
             quote: message.quote.as_ref().map(|q| {
-                let author = config.wire_service_id(q.author.as_deref().unwrap_or(&self_aci));
+                let author = crate::remote_config::wire_service_id(q.author.as_deref().unwrap_or(&self_aci));
                 data_message::Quote {
                     id: Some(q.sent_at as u64),
                     author_aci: author.string(),
@@ -4055,15 +4053,14 @@ impl Actor {
         self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id });
         let timestamp = message.sent_at as u64;
         let self_aci = self.self_aci();
-        let config = crate::remote_config::current();
         // Mentions go back to placeholders and ranges, as first sent.
         let (wire_body, mentioned) = mapping::placeholders_for(&message.body, &message.mentions);
         let data = DataMessage {
-            body_ranges: mapping::mention_ranges(&wire_body, &mentioned, &config),
+            body_ranges: mapping::mention_ranges(&wire_body, &mentioned),
             body: Some(wire_body).filter(|b| !b.is_empty()),
             timestamp: Some(timestamp),
             quote: message.quote.as_ref().map(|q| {
-                let author = config.wire_service_id(q.author.as_deref().unwrap_or(&self_aci));
+                let author = crate::remote_config::wire_service_id(q.author.as_deref().unwrap_or(&self_aci));
                 data_message::Quote {
                     id: Some(q.sent_at as u64),
                     author_aci: author.string(),
@@ -4552,7 +4549,7 @@ impl Actor {
             self.emit(Event::MessageChanged { conversation: message.conversation_id, message_id: id });
             self.emit(Event::ConversationsChanged);
         }
-        data.body_ranges = mapping::mention_ranges(&wire_body, mentions, &crate::remote_config::current());
+        data.body_ranges = mapping::mention_ranges(&wire_body, mentions);
         data.body_ranges.extend(mapping::style_ranges(wire_styles));
         data.body = Some(wire_body).filter(|b| !b.is_empty());
     }
@@ -4649,12 +4646,11 @@ impl Actor {
         self.emit(Event::ConversationsChanged);
 
         let self_aci = self.self_aci();
-        let config = crate::remote_config::current();
         let data = DataMessage {
             body: Some(body).filter(|b| !b.is_empty()),
             timestamp: Some(timestamp as u64),
             quote: quoted.map(|m| {
-                let author = config.wire_service_id(m.author.as_deref().unwrap_or(&self_aci));
+                let author = crate::remote_config::wire_service_id(m.author.as_deref().unwrap_or(&self_aci));
                 data_message::Quote {
                     id: Some(m.sent_at as u64),
                     author_aci: author.string(),
@@ -4698,8 +4694,7 @@ impl Actor {
         }
         self.emit(Event::MessageChanged { conversation: target.conversation_id.clone(), message_id });
 
-        let target_author = crate::remote_config::current()
-            .wire_service_id(target.author.as_deref().unwrap_or(&self.self_aci()));
+        let target_author = crate::remote_config::wire_service_id(target.author.as_deref().unwrap_or(&self.self_aci()));
         let data = DataMessage {
             timestamp: Some(timestamp as u64),
             reaction: Some(data_message::Reaction {
@@ -4942,7 +4937,6 @@ impl Actor {
             }
         }
 
-        let config = crate::remote_config::current();
         let me = self.self_aci();
         // One per message: a poll of ours can have votes and reactions.
         let mut ours: Vec<i64> = poll_votes.into_iter().chain(reactions).collect();
@@ -4952,7 +4946,7 @@ impl Actor {
             .into_iter()
             .chain(ours.into_iter().map(|sent_at| (me.clone(), sent_at)))
             .map(|(author, sent_at)| {
-                let sender = config.wire_service_id(&author);
+                let sender = crate::remote_config::wire_service_id(&author);
                 sync_message::Read {
                     sender_aci: sender.string(),
                     sender_aci_binary: sender.binary(),
@@ -5522,7 +5516,7 @@ impl Actor {
     async fn attach_quote_thumbnail(&self, manager: &SignalManager, body: &mut ContentBody) {
         let ContentBody::DataMessage(data) = body else { return };
         let Some(quote) = data.quote.as_mut() else { return };
-        // Either field: which one we filled follows `binaryServiceId`.
+        // Either field, though we fill the binary one.
         let (Some(sent_at), Some(author)) = (quote.id, quote.parse_author_aci().map(|a| a.service_id_string())) else {
             return;
         };
@@ -5894,7 +5888,7 @@ impl Actor {
         let state = if verified { presage::proto::verified::State::Verified } else { presage::proto::verified::State::Default };
         // Padding, as Desktop sends, so the message's size says nothing.
         let null_message: Vec<u8> = (0..rand::Rng::random_range(&mut rand::rng(), 1..=512)).map(|_| rand::random()).collect();
-        let destination = crate::remote_config::current().wire_service_id(&theirs.service_id_string());
+        let destination = crate::remote_config::wire_service_id(&theirs.service_id_string());
         self.enqueue(Outbound::Sync {
             body: SyncMessage {
                 content: Some(sync_message::Content::Verified(presage::proto::Verified {

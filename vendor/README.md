@@ -207,3 +207,6 @@ this revision on 2026-11-05. Changes:
   Upstream times keepalives with tokio's clock, which stops while the
   machine sleeps, so a socket that died meanwhile went unnoticed for
   minutes after waking.
+- `src/sender.rs`: sent transcripts name recipients by binary service id
+  only, as Desktop writes them since it retired `binaryServiceId` (commit
+  338f5ff).

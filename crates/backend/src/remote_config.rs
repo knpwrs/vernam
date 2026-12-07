@@ -161,24 +161,6 @@ impl RemoteConfig {
         self.feature("groupTerminate.send")
     }
 
-    /// Service ids in the binary proto fields instead of strings
-    /// (`binaryServiceId`, Desktop's `isProtoBinaryEncodingEnabled`).
-    pub fn binary_service_id(&self) -> bool {
-        self.feature("binaryServiceId")
-    }
-
-    /// How a message we send names `sid` (a service id string), as Desktop
-    /// fills each pair of proto fields (`ts/textsecure/SendMessage.preload.ts`):
-    /// with `binaryServiceId` on, only the `*Binary` field; otherwise only
-    /// the string. Something that isn't a service id goes as the string.
-    pub fn wire_service_id(&self, sid: &str) -> WireServiceId {
-        use presage::libsignal_service::protocol::ServiceId;
-        match ServiceId::parse_from_service_id_string(sid).filter(|_| self.binary_service_id()) {
-            Some(id) => WireServiceId::Binary(id.service_id_binary()),
-            None => WireServiceId::String(sid.to_owned()),
-        }
-    }
-
     /// `desktop.calling.smartFlushing`: WebRTC's NetEq smart flushing field
     /// trial value, when set (Desktop commit f3b7a60).
     pub fn calling_smart_flushing(&self) -> Option<&str> {
@@ -314,8 +296,20 @@ pub fn too_large(plaintext: u64, ciphertext_limit: u64) -> bool {
     crate::long_text::ciphertext_size(plaintext) > ciphertext_limit
 }
 
-/// A service id in one of a proto's two fields for it
-/// ([`RemoteConfig::wire_service_id`]).
+/// How a message we send names `sid` (a service id string), as Desktop
+/// fills each pair of proto fields (`ts/textsecure/SendMessage.preload.ts`):
+/// only the `*Binary` field, since Desktop retired the `binaryServiceId`
+/// flag that once chose the string (commit 338f5ff). Something that isn't a
+/// service id goes as the string.
+pub fn wire_service_id(sid: &str) -> WireServiceId {
+    use presage::libsignal_service::protocol::ServiceId;
+    match ServiceId::parse_from_service_id_string(sid) {
+        Some(id) => WireServiceId::Binary(id.service_id_binary()),
+        None => WireServiceId::String(sid.to_owned()),
+    }
+}
+
+/// A service id in one of a proto's two fields for it ([`wire_service_id`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireServiceId {
     /// The string field (`authorAci`, `senderAci`, ...).
@@ -530,17 +524,14 @@ mod tests {
     }
 
     #[test]
-    fn service_ids_go_in_one_field_by_the_flag() {
+    fn service_ids_go_in_the_binary_field() {
         let aci = "6b1a2b3c-0000-4000-8000-000000000001";
         let pni = "PNI:6b1a2b3c-0000-4000-8000-000000000002";
-        let off = RemoteConfig::default();
-        assert_eq!(off.wire_service_id(aci), WireServiceId::String(aci.into()));
-        let on = RemoteConfig::from_pairs([("desktop.binaryServiceId.prod", "8.0.0")]);
-        let binary = on.wire_service_id(aci);
+        let binary = wire_service_id(aci);
         assert_eq!(binary.binary().map(|b| b.len()), Some(16), "an ACI is its bare UUID");
         assert_eq!(binary.string(), None);
-        assert_eq!(on.wire_service_id(pni).binary().map(|b| (b.len(), b[0])), Some((17, 1)), "a PNI has a kind byte");
-        assert_eq!(on.wire_service_id("not a service id"), WireServiceId::String("not a service id".into()));
+        assert_eq!(wire_service_id(pni).binary().map(|b| (b.len(), b[0])), Some((17, 1)), "a PNI has a kind byte");
+        assert_eq!(wire_service_id("not a service id"), WireServiceId::String("not a service id".into()));
     }
 
     #[test]

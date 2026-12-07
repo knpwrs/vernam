@@ -267,7 +267,7 @@ impl Actor {
         }
         self.emit(Event::StoriesChanged);
         let mut sync = SyncMessage::with_padding(&mut rand::rng());
-        let sender = crate::remote_config::current().wire_service_id(&author);
+        let sender = crate::remote_config::wire_service_id(&author);
         sync.viewed = vec![sync_message::Viewed {
             sender_aci: sender.string(),
             sender_aci_binary: sender.binary(),
@@ -370,7 +370,7 @@ impl Actor {
         };
         self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id: id });
         self.emit(Event::ConversationsChanged);
-        let wire_author = crate::remote_config::current().wire_service_id(&author);
+        let wire_author = crate::remote_config::wire_service_id(&author);
         let context = presage::proto::data_message::StoryContext {
             author_aci: wire_author.string(),
             author_aci_binary: wire_author.binary(),
@@ -467,7 +467,7 @@ impl Actor {
             return self.error("failed to keep the reply", error);
         }
         self.emit(Event::StoriesChanged);
-        let wire_author = crate::remote_config::current().wire_service_id(author);
+        let wire_author = crate::remote_config::wire_service_id(author);
         let data = DataMessage {
             body: emoji.is_none().then_some(body),
             timestamp: Some(timestamp as u64),
@@ -1103,10 +1103,9 @@ impl Actor {
         } else {
             info!(sent = state.sent.len(), what = state.what, "story sent");
         }
-        let config = crate::remote_config::current();
-        let us = config.wire_service_id(&self.self_aci());
+        let us = crate::remote_config::wire_service_id(&self.self_aci());
         let transcript = |r: &signal_store::StoryRecipient| {
-            let destination = config.wire_service_id(&r.service_id);
+            let destination = crate::remote_config::wire_service_id(&r.service_id);
             sync_message::sent::StoryMessageRecipient {
                 destination_service_id: destination.string(),
                 destination_service_id_binary: destination.binary(),

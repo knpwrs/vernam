@@ -101,7 +101,7 @@ impl Actor {
             self.enqueue(Outbound::To { recipient: author.clone(), body: receipt.into(), what: "viewed receipt" });
         }
         let mut sync = SyncMessage::with_padding(&mut rand::rng());
-        let sender = crate::remote_config::current().wire_service_id(&author);
+        let sender = crate::remote_config::wire_service_id(&author);
         sync.viewed = vec![sync_message::Viewed {
             sender_aci: sender.string(),
             sender_aci_binary: sender.binary(),

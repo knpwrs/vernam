@@ -95,7 +95,7 @@ impl Actor {
             });
         }
         // `syncViewOnceOpen`, the sender named as the remote config says.
-        let sender = crate::remote_config::current().wire_service_id(&author);
+        let sender = crate::remote_config::wire_service_id(&author);
         self.enqueue(Outbound::Sync {
             body: SyncMessage {
                 content: Some(sync_message::Content::ViewOnceOpen(sync_message::ViewOnceOpen {

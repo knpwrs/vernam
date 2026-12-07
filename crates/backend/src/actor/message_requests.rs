@@ -187,13 +187,12 @@ impl Actor {
     /// Tells our other devices how we answered (Desktop's
     /// `getMessageRequestResponseSync`).
     fn sync_message_request(&self, conversation: &ConversationId, answer: MessageRequestResponse) {
-        let binary = crate::remote_config::current().binary_service_id();
         let answer = match conversation.as_group() {
             Some(key) => {
                 let Ok(key) = <[u8; 32]>::try_from(key) else { return };
-                mapping::message_request_sync(None, Some(crate::groups::group_identifier(key)), answer, binary)
+                mapping::message_request_sync(None, Some(crate::groups::group_identifier(key)), answer)
             }
-            None => mapping::message_request_sync(conversation.as_direct(), None, answer, binary),
+            None => mapping::message_request_sync(conversation.as_direct(), None, answer),
         };
         self.enqueue(Outbound::Sync {
             body: SyncMessage {
