@@ -136,6 +136,10 @@ now makes those calls over libsignal's gRPC. Left:
   download photos whole and other images and videos as thumbnails only.
 - Downloads aren't resumed (Desktop's `downloadPath` and range requests).
 - Credentials are kept in memory per run, not across runs as Desktop does.
+- Attachment backfill: Desktop 8.40 advertises the `attachmentBackfill`
+  capability (commit 8aaebfe), so a phone can be asked to upload an old
+  attachment that has expired from the CDN. We have no backfill and keep
+  the capability off, so phones don't send us backfill answers we'd drop.
 
 ## Sender keys
 
@@ -227,6 +231,9 @@ account or checked on a phone. Not done:
   someone we already have a 1:1 chat with; Desktop offers it for anyone.
 - **Short names:** Desktop uses the nickname's first name where it shows
   short names (`getTitle` with `isShort`). We show full names everywhere.
+  Since 8.40 (commit 9f18e46) Desktop also shows a system nickname from the
+  address book whole as a short name; our short name is the title's first
+  word, as the system nickname isn't kept apart from the title.
 - **Delete menu:** Desktop puts "Delete" in a menu beside the Nickname row,
   always shown; here it's a button shown once there's a nickname or note.
 
