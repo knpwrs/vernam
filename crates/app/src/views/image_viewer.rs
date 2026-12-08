@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Image, ImageFormat, KeyDownEvent, ObjectFit,
-    SharedString, Window, div, img, px,
+    Pixels, Point, ScrollHandle, SharedString, Window, div, img, point, px,
 };
 
 use crate::state::AppState;
@@ -51,6 +51,9 @@ pub struct ImageViewer {
     /// The photo shown, freed with the viewer (each step to another photo
     /// opens a new viewer).
     image_cache: Entity<crate::image_cache::LruImageCache>,
+    /// The image's scroll area, kept on the same spot of the image as the
+    /// zoom changes.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ViewerEvent> for ImageViewer {}
@@ -77,7 +80,7 @@ impl ImageViewer {
                 });
             });
         }
-        Self { image, state, zoom: None, focus: cx.focus_handle(), image_cache: crate::image_cache::LruImageCache::new(cx) }
+        Self { image, state, zoom: None, focus: cx.focus_handle(), image_cache: crate::image_cache::LruImageCache::new(cx), scroll: ScrollHandle::new() }
     }
 
     /// Desktop's previous and next (not while zoomed in).
@@ -121,24 +124,52 @@ impl ImageViewer {
         let fit = self.fit_scale(area);
         let next = (self.scale(area) * factor).clamp(fit, 1.);
         // Back at fit: follow the window again.
-        self.zoom = if (next - fit).abs() < 0.001 { None } else { Some(next) };
+        self.set_zoom(if (next - fit).abs() < 0.001 { None } else { Some(next) }, None, area, cx);
+    }
+
+    fn actual_size(&mut self, area: (f32, f32), cx: &mut Context<Self>) {
+        self.set_zoom(Some(1.), None, area, cx);
+    }
+
+    /// A click on the image: 100% at the spot clicked, or back to fit.
+    fn toggle_zoom(&mut self, at: Point<Pixels>, area: (f32, f32), cx: &mut Context<Self>) {
+        let zoom = if self.zoom.is_some() { None } else { Some(1.) };
+        self.set_zoom(zoom, Some(at), area, cx);
+    }
+
+    /// Zooms keeping the spot of the image at `anchor` (window coordinates;
+    /// the middle of the view when `None`) where it is, as Desktop's
+    /// lightbox zooms in on the spot clicked. Without this the view stays
+    /// at the image's top-left corner.
+    fn set_zoom(&mut self, zoom: Option<f32>, anchor: Option<Point<Pixels>>, area: (f32, f32), cx: &mut Context<Self>) {
+        let Some((iw, ih)) = self.image.size else { return };
+        let view = self.scroll.bounds();
+        let before = self.scale(area);
+        self.zoom = zoom;
+        let after = self.scale(area);
         cx.notify();
-    }
-
-    fn actual_size(&mut self, cx: &mut Context<Self>) {
-        if self.image.size.is_some() {
-            self.zoom = Some(1.);
-            cx.notify();
+        if view.size.width <= px(0.) || view.size.height <= px(0.) {
+            return;
         }
-    }
-
-    fn toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        if self.zoom.is_some() {
-            self.zoom = None;
-            cx.notify();
-        } else {
-            self.actual_size(cx);
-        }
+        let anchor = anchor.map(|a| a - view.origin).unwrap_or(point(view.size.width / 2., view.size.height / 2.));
+        let offset = self.scroll.offset();
+        // Per axis: the image sits centred in content at least as big as
+        // the view, with a margin around it (see `render`).
+        let axis = |image: u32, view: Pixels, anchor: Pixels, offset: Pixels| {
+            let (image, view, anchor, offset) = (image as f32, f32::from(view), f32::from(anchor), f32::from(offset));
+            let place = |scale: f32| {
+                let content = (image * scale + MARGIN * 2.).max(view);
+                (content, (content - image * scale) / 2.)
+            };
+            let (_, inset) = place(before);
+            let spot = ((anchor - offset - inset) / before).clamp(0., image);
+            let (content, inset) = place(after);
+            px((anchor - inset - spot * after).clamp(view - content, 0.))
+        };
+        self.scroll.set_offset(point(
+            axis(iw, view.size.width, anchor.x, offset.x),
+            axis(ih, view.size.height, anchor.y, offset.y),
+        ));
     }
 
     /// Desktop's Save: a save dialog.
@@ -165,7 +196,7 @@ impl ImageViewer {
             "escape" => cx.emit(ViewerEvent::Close),
             "=" | "+" => self.zoom_by(ZOOM_STEP, area, cx),
             "-" => self.zoom_by(1. / ZOOM_STEP, area, cx),
-            "0" => self.actual_size(cx),
+            "0" => self.actual_size(area, cx),
             "left" => self.step(-1, cx),
             "right" => self.step(1, cx),
             _ => return,
@@ -331,7 +362,7 @@ impl gpui_kit::Render for ImageViewer {
                             .small()
                             .label("Actual size")
                             .disabled(!can_zoom || scale >= 0.999)
-                            .on_click(cx.listener(|this, _, _, cx| this.actual_size(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.actual_size(available_area(window), cx))),
                     )
                     // Desktop's Forward and Save, which a view-once photo
                     // hasn't; and its message in the chat.
@@ -379,9 +410,17 @@ impl gpui_kit::Render for ImageViewer {
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
+                    .track_scroll(&self.scroll)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Close)))
                     .child(
+                        // As big as the image and its margins, so a zoomed
+                        // image overflows only right and down, where the
+                        // area scrolls. Left at the area's width, the
+                        // centering pushed a wide image's left part off the
+                        // left edge, out of reach.
                         div()
+                            .w(px(w + MARGIN * 2.))
+                            .h(px(h + MARGIN * 2.))
                             .min_w_full()
                             .min_h_full()
                             .p(px(MARGIN))
@@ -396,9 +435,9 @@ impl gpui_kit::Render for ImageViewer {
                                     .w(px(w))
                                     .h(px(h))
                                     .when(can_zoom, |d| d.cursor_pointer())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
                                         cx.stop_propagation();
-                                        this.toggle_zoom(cx);
+                                        this.toggle_zoom(event.position(), available_area(window), cx);
                                     }))
                                     .child(img(self.image.path.clone()).image_cache(&self.image_cache).size_full().object_fit(ObjectFit::Contain))
                                     .map(|d| {
@@ -491,8 +530,32 @@ mod tests {
         assert!(fitted.width < px(1000.) && fitted.height < px(700.), "{fitted:?}");
         assert!((f32::from(fitted.width) / f32::from(fitted.height) - 4. / 3.).abs() < 0.01);
 
-        viewer.update(&mut cx, |v, cx| v.actual_size(cx));
+        let middle = |cx: &mut VisualTestContext| cx.debug_bounds("viewed-image").unwrap().center();
+        let view_middle = gpui_kit::point(px(500.), px((700. + TOOLBAR_HEIGHT) / 2.));
+        assert_eq!(middle(&mut cx), view_middle);
+        cx.update(|window, cx| viewer.update(cx, |v, cx| v.actual_size(available_area(window), cx)));
         assert_eq!(shown(&mut cx).width, px(4000.));
+        // Zoomed on the middle of the view.
+        assert_eq!(middle(&mut cx), view_middle);
+        // All of it within reach: scrolled back, nothing is left of or above
+        // the area, which scrolls only right and down.
+        viewer.update(&mut cx, |v, _| v.scroll.set_offset(Default::default()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let origin = cx.debug_bounds("viewed-image").unwrap().origin;
+        assert_eq!(origin, gpui_kit::point(px(MARGIN), px(TOOLBAR_HEIGHT + MARGIN)));
+
+        // A click zooms in on the spot clicked: back to fit, then click the
+        // image a quarter of the way in from its top-left corner.
+        cx.update(|window, cx| viewer.update(cx, |v, cx| v.set_zoom(None, None, available_area(window), cx)));
+        assert_eq!(shown(&mut cx), fitted);
+        let image = cx.debug_bounds("viewed-image").unwrap();
+        let spot = image.origin + gpui_kit::point(image.size.width / 4., image.size.height / 4.);
+        cx.update(|window, cx| viewer.update(cx, |v, cx| v.toggle_zoom(spot, available_area(window), cx)));
+        shown(&mut cx);
+        let zoomed = cx.debug_bounds("viewed-image").unwrap();
+        let under = spot - zoomed.origin;
+        assert!((f32::from(under.x) - 1000.).abs() < 1. && (f32::from(under.y) - 750.).abs() < 1., "{under:?}");
         // Zooming out from 100% steps down, and stops at fit.
         for _ in 0..20 {
             cx.update(|window, cx| viewer.update(cx, |v, cx| v.zoom_by(1. / ZOOM_STEP, available_area(window), cx)));
