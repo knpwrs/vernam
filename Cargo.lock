@@ -9625,7 +9625,6 @@ dependencies = [
  "libsignal-net",
  "libsignal-net-chat",
  "linkify",
- "mozjpeg-sys",
  "objc2 0.6.5",
  "objc2-av-foundation",
  "objc2-core-foundation",

@@ -21,8 +21,8 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
     };
     let explanation: SharedString = match current {
         Optimization::Max => {
-            "Images you send are made as small as possible without changing a pixel (oxipng for PNG, mozjpeg for \
-             JPEG), and photos you receive are kept that way on disk. Large images can take a few seconds."
+            "Images you send are made as small as possible without changing a pixel (oxipng for PNG, \
+             libjpeg-turbo-rs for JPEG), and photos you receive are kept that way on disk. Large images can take a few seconds."
         }
         Optimization::Fast => {
             "Images you send, and photos you receive, are made smaller without changing a pixel, trading some \

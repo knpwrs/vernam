@@ -1,18 +1,21 @@
-//! Making a received JPEG smaller without changing it: its entropy coding is
-//! redone in Rust (libjpeg-turbo-rs, as `jpegtran -copy all -optimize`
-//! does), copying the DCT coefficients and every APPn and comment marker.
+//! Making a JPEG smaller without changing it: its entropy coding is redone
+//! in Rust (libjpeg-turbo-rs, as `jpegtran -copy all -optimize` does),
+//! copying the DCT coefficients and every APPn and comment marker. A JPEG to
+//! send has its metadata removed first (`strip`); a received one keeps all
+//! of it (`compact`).
 //!
-//! Anyone can send a JPEG, so the transcoder sees only files that pass a walk
-//! over their segments in safe Rust (`layout`), which refuses what it would
-//! mishandle or spend too long on: more after the image's end (an Ultra HDR
-//! gain map, a motion photo's video), which it would drop; Content
-//! Credentials; a height given later in a DNL marker; anything but 8-bit
-//! Huffman-coded baseline or progressive; and hundreds of scans. Its result
-//! is kept only when a strict decoder (zune-jpeg, which also shows images in
-//! the app) reads the original without complaint and the result to the same
-//! pixels, and the result carries the same metadata. The transcoder doesn't
-//! report damage it reads past, so the strict decode is what keeps a damaged
-//! photo from being replaced by the transcoder's guess at it.
+//! Anyone can send a JPEG, and a link preview's comes from any website, so
+//! the transcoder sees only files that pass a walk over their segments in
+//! safe Rust (`layout`), which refuses what it would mishandle or spend too
+//! long on: more after the image's end (an Ultra HDR gain map, a motion
+//! photo's video), which it would drop; Content Credentials; a height given
+//! later in a DNL marker; anything but 8-bit Huffman-coded baseline or
+//! progressive; and hundreds of scans. Then `entropy::check` reads the image
+//! data as libjpeg would and refuses any damage. The result is kept only
+//! when a strict decoder (zune-jpeg, which also shows images in the app)
+//! reads the original and the result to the same pixels, and the result
+//! carries the same metadata. A JPEG to send that isn't transcoded goes with
+//! only its metadata removed.
 
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::panic::AssertUnwindSafe;
@@ -23,7 +26,7 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use super::{MAX_RECEIVED_JPEG_SAMPLES, MAX_RECEIVED_PIXELS, Optimization};
+use super::{EXIF_SIGNATURE, ICC_SIGNATURE, MAX_RECEIVED_JPEG_SAMPLES, MAX_RECEIVED_PIXELS, Optimization, exif_orientation, minimal_exif};
 
 mod entropy;
 
@@ -52,6 +55,8 @@ const SOS: u8 = 0xDA;
 const DQT: u8 = 0xDB;
 const DRI: u8 = 0xDD;
 const APP0: u8 = 0xE0;
+const APP1: u8 = 0xE1;
+const APP2: u8 = 0xE2;
 const APP11: u8 = 0xEB;
 const APP14: u8 = 0xEE;
 const APP15: u8 = 0xEF;
@@ -78,8 +83,148 @@ struct Segment<'a> {
     entropy: &'a [u8],
 }
 
-/// A smaller copy of a received JPEG (see the module's comment), or why
-/// there's none. It may come out no smaller; the caller checks.
+/// A JPEG to send, and its EXIF orientation: `strip`ped, then made smaller
+/// by `compact` where it can be (not at `Off`). One `compact` refuses goes
+/// as `strip` left it.
+pub(super) fn prepare(bytes: &[u8], level: Optimization) -> anyhow::Result<(Vec<u8>, Option<u16>)> {
+    let (stripped, orientation) = strip(bytes).map_err(|reason| anyhow!("removing a JPEG's metadata: {reason}"))?;
+    if level == Optimization::Off {
+        return Ok((stripped, orientation));
+    }
+    match compact(&stripped, level) {
+        Ok(smaller) if smaller.len() < stripped.len() => Ok((smaller, orientation)),
+        Ok(_) => Ok((stripped, orientation)),
+        Err(reason) => {
+            tracing::debug!(reason = %format!("{reason:#}"), "sending a JPEG with only its metadata removed");
+            Ok((stripped, orientation))
+        }
+    }
+}
+
+/// A JPEG with its metadata removed, and its EXIF orientation. Every other
+/// segment and the image data are copied byte for byte, so this takes any
+/// kind of JPEG (arithmetic-coded or 12-bit included) and changes no pixel.
+/// Kept: JFIF markers, without a thumbnail, and Adobe markers, which say how
+/// to read the colors; ICC profiles; and the orientation, as an EXIF block
+/// of its own in the first EXIF block's place. Dropped: the rest of EXIF
+/// (GPS and the camera's thumbnail among it), XMP, IPTC, comments, any other
+/// APPn segment, and anything after the image's end, such as a motion
+/// photo's video or an Ultra HDR gain map. A file cut off in its image
+/// data is ended where it stops. Bytes past the end of a scan's coded data
+/// but before the next marker can't be told from it without decoding, so
+/// they stay.
+fn strip(bytes: &[u8]) -> Result<(Vec<u8>, Option<u16>), &'static str> {
+    if bytes.get(..2) != Some(&[0xFF, SOI]) {
+        return Err("not a JPEG");
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&[0xFF, SOI]);
+    let mut at = 2;
+    let mut orientation = None;
+    let mut exif_seen = false;
+    let mut scans = false;
+    loop {
+        // The next marker, as libjpeg's `next_marker` (jdmarker.c) finds
+        // it: stray bytes before its 0xFF, fill bytes (more 0xFF) after
+        // it, and a 0xFF 0x00 in between are skipped, and dropped here.
+        at += bytes.get(at..).and_then(|rest| rest.iter().position(|b| *b == 0xFF)).ok_or("cut off")?;
+        while bytes.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let code = *bytes.get(at).ok_or("cut off")?;
+        at += 1;
+        match code {
+            EOI => {
+                if !scans {
+                    return Err("no image data");
+                }
+                out.extend_from_slice(&[0xFF, EOI]);
+                return Ok((out, orientation));
+            }
+            // libjpeg passes over TEM and a restart outside a scan, which
+            // have no length.
+            0x00 | 0x01 | 0xD0..=0xD7 => continue,
+            SOI => return Err("a damaged image"),
+            // Frames, tables, restart intervals, scans, DNL and metadata:
+            // every other marker libjpeg refuses, and a segment it doesn't
+            // read could carry anything.
+            0xC0..=0xC7 | 0xC9..=0xCF | SOS | DQT | 0xDC | DRI | APP0..=APP15 | COM => {}
+            _ => return Err("an unknown marker"),
+        }
+        let len = usize::from(u16::from_be_bytes(bytes.get(at..at + 2).ok_or("cut off")?.try_into().unwrap()));
+        if len < 2 {
+            return Err("a damaged image");
+        }
+        let data = bytes.get(at + 2..at + len).ok_or("cut off")?;
+        at += len;
+        let kept: Option<std::borrow::Cow<[u8]>> = match code {
+            // libjpeg reads a JFIF marker's first 14 bytes; past them is a
+            // thumbnail, whose size is zeroed.
+            APP0 if data.starts_with(b"JFIF\0") => data.get(..14).map(|jfif| {
+                let mut jfif = jfif.to_vec();
+                jfif[12..].fill(0);
+                jfif.into()
+            }),
+            // And an Adobe marker's first 12.
+            APP14 if data.starts_with(b"Adobe") => data.get(..12).map(Into::into),
+            APP2 if data.starts_with(ICC_SIGNATURE) => Some(data.into()),
+            // Viewers read orientation from the first EXIF block before the
+            // image data.
+            APP1 if !scans && !exif_seen && data.starts_with(EXIF_SIGNATURE) => {
+                exif_seen = true;
+                orientation = exif_orientation(&data[EXIF_SIGNATURE.len()..]);
+                orientation.filter(|o| *o != 1).map(|o| minimal_exif(o).into())
+            }
+            APP0..=APP15 | COM => None,
+            // A DNL segment holds the height in its first two bytes.
+            0xDC => data.get(..2).map(Into::into),
+            _ => Some(data.into()),
+        };
+        if let Some(data) = kept {
+            out.extend_from_slice(&[0xFF, code]);
+            out.extend_from_slice(&u16::try_from(data.len() + 2).map_err(|_| "a damaged image")?.to_be_bytes());
+            out.extend_from_slice(&data);
+        }
+        if code == SOS {
+            scans = true;
+            // The entropy-coded data runs to the next marker. As in libjpeg
+            // (jdhuff.c, jdmarker.c), 0xFF and any fill bytes (more 0xFF)
+            // before 0x00 are a stuffed 0xFF, and before RST0 to RST7 a
+            // restart; `layout` is stricter, refusing fill bytes there. A
+            // file cut off in it (a download that stopped) is ended where
+            // it stops, as libjpeg reads it: viewers show the part that's
+            // there, as they did for the original.
+            let start = at;
+            let cut = loop {
+                let Some(next) = bytes.get(at..).and_then(|rest| rest.iter().position(|b| *b == 0xFF)) else {
+                    break true;
+                };
+                at += next;
+                let mut code = at + 1;
+                while bytes.get(code) == Some(&0xFF) {
+                    code += 1;
+                }
+                match bytes.get(code) {
+                    Some(0x00 | 0xD0..=0xD7) => at = code + 1,
+                    Some(_) => break false,
+                    None => break true,
+                }
+            };
+            if cut {
+                // Without the 0xFF bytes at the end, which would start a
+                // marker.
+                let end = bytes.len() - bytes[start..].iter().rev().take_while(|b| **b == 0xFF).count();
+                out.extend_from_slice(&bytes[start..end]);
+                out.extend_from_slice(&[0xFF, EOI]);
+                return Ok((out, orientation));
+            }
+            out.extend_from_slice(&bytes[start..at]);
+        }
+    }
+}
+
+/// A smaller copy of a JPEG (see the module's comment), or why there's
+/// none. It may come out no smaller; the caller checks.
 pub(super) fn compact(bytes: &[u8], level: Optimization) -> anyhow::Result<Vec<u8>> {
     // Neither the transcoder nor the decoder should panic, but either would
     // only cost this one photo its compaction.
@@ -96,8 +241,10 @@ pub(super) fn compact(bytes: &[u8], level: Optimization) -> anyhow::Result<Vec<u
 
 fn transcode(bytes: &[u8], level: Optimization) -> anyhow::Result<Vec<u8>> {
     let source = layout(bytes).map_err(|reason| anyhow!("{reason}"))?;
-    // Before anything works through the image: `media::compact` checked the
-    // size `imagesize` read, which a frame hidden in a comment can fool.
+    // Before anything works through the image. This is the only size check
+    // for a JPEG to send or a link preview's; for a received one,
+    // `media::compact` checked the size `imagesize` read, which a frame
+    // hidden in a comment can fool.
     let pixels = u64::from(source.width) * u64::from(source.height);
     if pixels > MAX_RECEIVED_PIXELS || pixels * u64::from(source.components) > MAX_RECEIVED_JPEG_SAMPLES {
         bail!("{} x {} pixels is over the limit", source.width, source.height);
@@ -344,6 +491,109 @@ mod tests {
         let mut out = Vec::new();
         jpeg_encoder::Encoder::new(&mut out, 90).encode(&pixels, 64, 48, jpeg_encoder::ColorType::Rgb).unwrap();
         out
+    }
+
+    #[test]
+    fn stripping_keeps_only_what_shows_the_photo() {
+        let mut exif = minimal_exif(6);
+        exif.extend_from_slice(b"GPS 47.6N");
+        let mut jfif = b"JFIF\0\x01\x02\x01\x00\x48\x00\x48".to_vec();
+        jfif.extend_from_slice(&[1, 1, 9, 9, 9]); // a 1x1 thumbnail
+        let mut adobe = b"Adobe\0\x64\0\0\0\0\x01".to_vec();
+        adobe.extend_from_slice(b"extra");
+        let icc = [ICC_SIGNATURE, b"\x01\x01profile"].concat();
+        let dqt = segment(DQT, &[0; 65]);
+        let mut file = jpeg(&[
+            segment(APP0, &jfif),
+            segment(APP1, &exif),
+            segment(APP1, b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>"),
+            segment(APP1, &minimal_exif(3)),
+            segment(APP2, &icc),
+            segment(0xED, b"Photoshop 3.0\0IPTC"),
+            segment(APP14, &adobe),
+            dqt.clone(),
+            frame(0xC9, 8, 64, 48), // arithmetic-coded: copied all the same
+            segment(COM, b"shot here"),
+            scan(),
+            segment(COM, b"after the first scan"),
+            scan(),
+        ]);
+        file.extend_from_slice(b"ftypmp42 a motion photo's video");
+        let (out, orientation) = strip(&file).unwrap();
+        assert_eq!(orientation, Some(6));
+        // The fill bytes before a marker go too.
+        let scan = || scan()[..scan().len() - 2].to_vec();
+        let expected = jpeg(&[
+            segment(APP0, b"JFIF\0\x01\x02\x01\x00\x48\x00\x48\0\0"),
+            segment(APP1, &minimal_exif(6)),
+            segment(APP2, &icc),
+            segment(APP14, b"Adobe\0\x64\0\0\0\0\x01"),
+            dqt,
+            frame(0xC9, 8, 64, 48),
+            scan(),
+            scan(),
+        ]);
+        assert_eq!(out, expected);
+
+        // Upright needs no EXIF; no image data, or a cut, is an error.
+        let upright = jpeg(&[segment(APP1, &minimal_exif(1)), frame(SOF0, 8, 64, 48), scan()]);
+        assert_eq!(strip(&upright).unwrap(), (jpeg(&[frame(SOF0, 8, 64, 48), scan()]), Some(1)));
+        assert_eq!(strip(&jpeg(&[frame(SOF0, 8, 64, 48)])), Err("no image data"));
+        // Cut off in its image data, it's ended there; in a header, it's an
+        // error.
+        let whole = jpeg(&[frame(SOF0, 8, 64, 48), scan()]);
+        let ended = |cut: usize| [&whole[..cut], &[0xFF, EOI][..]].concat();
+        assert_eq!(strip(&whole[..whole.len() - 2]).unwrap().0, whole);
+        assert_eq!(strip(&whole[..whole.len() - 1]).unwrap().0, whole);
+        assert_eq!(strip(&whole[..whole.len() - 3]).unwrap().0, ended(whole.len() - 3));
+        assert_eq!(strip(&whole[..12]), Err("cut off"));
+
+        // Stray bytes, a stuffed zero, TEM or a restart between segments are
+        // passed over, as libjpeg passes over them; an unknown marker, which
+        // libjpeg refuses, is refused; a DNL segment keeps only its height.
+        let mut messy = segment(DQT, &[0; 65]);
+        messy.extend_from_slice(b"stray");
+        messy.extend_from_slice(&[0xFF, 0x00, 0xFF, 0x01, 0xFF, 0xD4]);
+        let clean = |dnl: &[u8]| jpeg(&[segment(DQT, &[0; 65]), frame(SOF0, 8, 64, 0), scan(), segment(0xDC, dnl)]);
+        let file = jpeg(&[messy, frame(SOF0, 8, 64, 0), scan(), segment(0xDC, b"\0\x30 hidden")]);
+        assert_eq!(strip(&file).unwrap().0, clean(b"\0\x30"));
+        for unknown in [0x02, 0xC8, 0xDE, 0xDF, 0xF0, 0xFD] {
+            let file = jpeg(&[segment(unknown, b"hidden"), frame(SOF0, 8, 64, 48), scan()]);
+            assert_eq!(strip(&file), Err("an unknown marker"), "{unknown:#x}");
+        }
+
+        // Fill bytes before a stuffed zero or a restart are image data, as
+        // libjpeg reads them (an encoder wrote a photo this way).
+        let mut filled = segment(SOS, &[3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
+        filled.extend_from_slice(&[0x12, 0xFF, 0xFF, 0x00, 0x34, 0xFF, 0xFF, 0xD0, 0x56]);
+        let file = jpeg(&[frame(SOF0, 8, 64, 48), filled]);
+        assert_eq!(strip(&file).unwrap().0, file);
+        assert_eq!(strip(&file[..file.len() - 5]).unwrap().0, [&file[..file.len() - 6], &[0xFF, EOI][..]].concat());
+    }
+
+    fn photo_tagged(photo: &[u8], exif: &[u8]) -> Vec<u8> {
+        [&photo[..2], &segment(APP1, exif), &photo[2..]].concat()
+    }
+
+    #[test]
+    fn a_photo_to_send_the_transcoder_refuses_goes_stripped() {
+        // Damaged (see below), with a GPS position.
+        let whole = photo();
+        let damaged = [&whole[..whole.len() - 2], &[0x12; 12][..], &[0xFF, EOI][..]].concat();
+        let mut exif = minimal_exif(6);
+        exif.extend_from_slice(b"GPS 47.6N");
+        let tagged = [&damaged[..2], &segment(APP1, &exif), &damaged[2..]].concat();
+        assert!(compact(&strip(&tagged).unwrap().0, Optimization::Max).is_err());
+        assert_eq!(prepare(&tagged, Optimization::Max).unwrap(), strip(&tagged).unwrap());
+        // At Off, only stripped.
+        assert_eq!(prepare(&photo_tagged(&whole, &exif), Optimization::Off).unwrap(), strip(&photo_tagged(&whole, &exif)).unwrap());
+        // Whole, it's transcoded: progressive, and smaller.
+        let tagged = [&whole[..2], &segment(APP1, &exif), &whole[2..]].concat();
+        let (sent, orientation) = prepare(&tagged, Optimization::Max).unwrap();
+        assert_eq!(orientation, Some(6));
+        assert!(sent.len() < strip(&tagged).unwrap().0.len());
+        assert!(layout(&sent).unwrap().coding.iter().any(|s| s.code == SOF2));
+        assert!(!sent.windows(5).any(|w| w == b"47.6N"));
     }
 
     #[test]

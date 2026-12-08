@@ -76,18 +76,15 @@ flate2 = "1"
 oxipng = { version = "10", default-features = false, features = ["parallel"] }
 # The pool received PNGs are optimized on (oxipng's own dependency).
 rayon = "1"
-# JPEGs we send. `unwinding` turns libjpeg errors into catchable panics
-# instead of aborts.
-mozjpeg-sys = { version = "2", default-features = false, features = ["unwinding"] }
-# Received JPEGs are made smaller in Rust rather than in mozjpeg's C, since
-# their bytes come from anyone. `simd` off: its SIMD code is where its past
-# memory-safety advisories were. Pinned: unsafe code remains in
-# `common/try_alloc.rs` and `common/huffman_table.rs`, which decoding uses,
-# and throughout `encode/` (`huffman_encode.rs`, `pipeline_impl/`). Read
-# every unsafe change there (`rg unsafe src/`) before moving to another
-# version.
+# JPEGs, sent and received, are made smaller in Rust rather than in
+# mozjpeg's C, since received ones and link previews' come from anyone.
+# `simd` off: its SIMD code is where its past memory-safety advisories were.
+# Pinned: unsafe code remains in `common/try_alloc.rs` and
+# `common/huffman_table.rs`, which decoding uses, and throughout `encode/`
+# (`huffman_encode.rs`, `pipeline_impl/`). Read every unsafe change there
+# (`rg unsafe src/`) before moving to another version.
 libjpeg-turbo-rs = { version = "=0.10.1", default-features = false, features = ["std"] }
-# Decodes a received JPEG strictly before and after it's made smaller, to
+# Decodes a JPEG strictly before and after it's made smaller, to
 # check the pixels didn't change (the version `image` uses).
 zune-jpeg = "0.5"
 imagesize = "0.15"

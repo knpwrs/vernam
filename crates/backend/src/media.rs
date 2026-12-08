@@ -4,18 +4,16 @@
 //!
 //! - PNG: oxipng at its maximum preset (`-o max`), keeping only chunks that
 //!   affect how the image looks (colour profile, gamma, physical size).
-//! - JPEG: mozjpeg's lossless transcode, as `jpegtran -optimize -progressive`
-//!   does: the DCT coefficients are copied untouched, so the pixels are
-//!   identical; only the entropy coding is re-optimized. The ICC profile and
-//!   the EXIF orientation are kept (dropping either would change how the
-//!   photo looks); everything else, including GPS, is dropped. Received
-//!   JPEGs go through a Rust transcoder instead (`received_jpeg`).
+//! - JPEG: a lossless transcode in Rust (`jpeg`), as `jpegtran -optimize
+//!   -progressive` does: the DCT coefficients are copied untouched, so the
+//!   pixels are identical; only the entropy coding is re-optimized. Before
+//!   sending, what changes how the photo looks is kept (the ICC profile,
+//!   the EXIF orientation, and the JFIF and Adobe markers' color and
+//!   density fields); everything else, including GPS, is dropped.
 //! - WebP: the EXIF and XMP chunks are removed; the image data is untouched.
 //! - GIF is sent as it is.
 
-mod received_jpeg;
-
-use std::panic::AssertUnwindSafe;
+mod jpeg;
 
 use anyhow::{Context as _, anyhow, bail};
 
@@ -208,8 +206,8 @@ fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
 /// and are left as they came at `Off`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Optimization {
-    /// oxipng `-o max`; for JPEGs sent, mozjpeg with searched progressive
-    /// scans, and for JPEGs received, progressive scans.
+    /// oxipng `-o max`; JPEGs with optimized Huffman tables and progressive
+    /// scans.
     #[default]
     Max,
     /// oxipng preset 2; JPEGs with optimized Huffman tables only.
@@ -246,7 +244,7 @@ pub fn prepare(bytes: &[u8], level: Optimization) -> anyhow::Result<PreparedImag
     let (bytes, rotated) = match kind {
         ImageKind::Png => (optimize_png(bytes, level)?, false),
         ImageKind::Jpeg => {
-            let (bytes, orientation) = optimize_jpeg(bytes, level)?;
+            let (bytes, orientation) = jpeg::prepare(bytes, level)?;
             // Orientations 5–8 turn the image a quarter turn.
             (bytes, matches!(orientation, Some(5..=8)))
         }
@@ -484,7 +482,7 @@ fn compact(bytes: &[u8], content_type: &str, level: Optimization) -> anyhow::Res
                 .context("optimizing PNG panicked")?
                 .map_err(|e| anyhow!("optimizing PNG: {e}"))?
         }
-        ImageKind::Jpeg => received_jpeg::compact(bytes, level)?,
+        ImageKind::Jpeg => jpeg::compact(bytes, level)?,
         ImageKind::Gif | ImageKind::Webp => bail!("not a PNG or JPEG"),
     };
     if smaller.len() >= bytes.len() {
@@ -510,157 +508,8 @@ fn png_chunks(bytes: &[u8]) -> Option<Vec<[u8; 4]>> {
     None
 }
 
-/// Returns the transcoded JPEG and the source's EXIF orientation.
-fn optimize_jpeg(bytes: &[u8], level: Optimization) -> anyhow::Result<(Vec<u8>, Option<u16>)> {
-    // libjpeg reports errors through `error_exit`, which must not return; it
-    // panics instead and the panic is caught here (mozjpeg-sys is built with
-    // unwinding support for exactly this).
-    match std::panic::catch_unwind(AssertUnwindSafe(|| unsafe { transcode_jpeg(bytes, level) })) {
-        Ok(result) => Ok(result),
-        Err(panic) => {
-            let message = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "unknown error".into());
-            bail!("optimizing JPEG: {message}")
-        }
-    }
-}
-
-unsafe extern "C-unwind" fn jpeg_error_exit(cinfo: &mut mozjpeg_sys::jpeg_common_struct) {
-    let mut buffer = [0u8; 80]; // JMSG_LENGTH_MAX
-    unsafe {
-        if let Some(format) = (*cinfo.err).format_message {
-            // libjpeg writes the message into the buffer, which mozjpeg-sys
-            // declares as a shared reference; call it with a pointer instead.
-            type Format = unsafe extern "C-unwind" fn(&mut mozjpeg_sys::jpeg_common_struct, *mut [u8; 80]);
-            let format: Format = std::mem::transmute(format);
-            format(cinfo, &mut buffer);
-        }
-    }
-    let message = std::ffi::CStr::from_bytes_until_nul(&buffer)
-        .map(|m| m.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    std::panic::panic_any(message);
-}
-
-unsafe extern "C-unwind" fn jpeg_quiet(_: &mut mozjpeg_sys::jpeg_common_struct) {}
-
-const APP1: i32 = 0xE1;
-const APP2: i32 = 0xE2;
 const ICC_SIGNATURE: &[u8] = b"ICC_PROFILE\0";
 const EXIF_SIGNATURE: &[u8] = b"Exif\0\0";
-
-/// libjpeg state for one transcode. Boxed so the pointers libjpeg keeps
-/// between its structs stay valid; dropped (and destroyed) even when an error
-/// unwinds out of libjpeg.
-struct JpegSession {
-    src: Box<mozjpeg_sys::jpeg_decompress_struct>,
-    dst: Box<mozjpeg_sys::jpeg_compress_struct>,
-    _src_err: Box<mozjpeg_sys::jpeg_error_mgr>,
-    _dst_err: Box<mozjpeg_sys::jpeg_error_mgr>,
-    out: *mut u8,
-    out_len: std::os::raw::c_ulong,
-    /// Only after `jpeg_finish_compress` does `out` own the final buffer;
-    /// before that libjpeg may already have freed it. An error midway leaks
-    /// the partial buffer rather than risk a double free.
-    finished: bool,
-}
-
-impl JpegSession {
-    unsafe fn new() -> Self {
-        use mozjpeg_sys::*;
-        unsafe {
-            let mut src_err: Box<jpeg_error_mgr> = Box::new(std::mem::zeroed());
-            let mut dst_err: Box<jpeg_error_mgr> = Box::new(std::mem::zeroed());
-            let mut src: Box<jpeg_decompress_struct> = Box::new(std::mem::zeroed());
-            let mut dst: Box<jpeg_compress_struct> = Box::new(std::mem::zeroed());
-            src.common.err = jpeg_std_error(&mut src_err);
-            src_err.error_exit = Some(jpeg_error_exit);
-            src_err.output_message = Some(jpeg_quiet);
-            dst.common.err = jpeg_std_error(&mut dst_err);
-            dst_err.error_exit = Some(jpeg_error_exit);
-            dst_err.output_message = Some(jpeg_quiet);
-            jpeg_create_decompress(&mut *src);
-            jpeg_create_compress(&mut *dst);
-            Self { src, dst, _src_err: src_err, _dst_err: dst_err, out: std::ptr::null_mut(), out_len: 0, finished: false }
-        }
-    }
-}
-
-impl Drop for JpegSession {
-    fn drop(&mut self) {
-        unsafe {
-            mozjpeg_sys::jpeg_destroy_compress(&mut self.dst);
-            mozjpeg_sys::jpeg_destroy_decompress(&mut self.src);
-            if self.finished && !self.out.is_null() {
-                libc_free(self.out.cast());
-            }
-        }
-    }
-}
-
-/// libjpeg's errors panic (see `optimize_jpeg`).
-unsafe fn transcode_jpeg(bytes: &[u8], level: Optimization) -> (Vec<u8>, Option<u16>) {
-    use mozjpeg_sys::*;
-    unsafe {
-        let mut s = JpegSession::new();
-        jpeg_mem_src(&mut s.src, bytes.as_ptr(), bytes.len() as _);
-        jpeg_save_markers(&mut s.src, APP1, 0xFFFF);
-        jpeg_save_markers(&mut s.src, APP2, 0xFFFF);
-        jpeg_read_header(&mut s.src, 1);
-        let coefficients = jpeg_read_coefficients(&mut s.src);
-
-        // At Max, mozjpeg's strongest settings: optimized Huffman tables and
-        // searched progressive scans. None of the levels touch the
-        // coefficients.
-        let profile = if level == Optimization::Max { JCP_MAX_COMPRESSION } else { JCP_FASTEST };
-        jpeg_c_set_int_param(&mut s.dst, J_INT_PARAM::JINT_COMPRESS_PROFILE, profile as i32);
-        jpeg_copy_critical_parameters(&s.src, &mut s.dst);
-        match level {
-            Optimization::Max => {
-                s.dst.optimize_coding = 1;
-                jpeg_c_set_bool_param(&mut s.dst, J_BOOLEAN_PARAM::JBOOLEAN_OPTIMIZE_SCANS, 1);
-                jpeg_simple_progression(&mut s.dst);
-            }
-            Optimization::Fast => s.dst.optimize_coding = 1,
-            Optimization::Off => {}
-        }
-        let (out, out_len) = (&raw mut s.out, &raw mut s.out_len);
-        jpeg_mem_dest(&mut s.dst, out, out_len);
-        jpeg_write_coefficients(&mut s.dst, coefficients);
-
-        let mut orientation = None;
-        let mut marker = s.src.marker_list;
-        while !marker.is_null() {
-            let m = &*marker;
-            let data = std::slice::from_raw_parts(m.data, m.data_length as usize);
-            let code = i32::from(m.marker);
-            if code == APP1 && data.starts_with(EXIF_SIGNATURE) {
-                orientation = exif_orientation(&data[EXIF_SIGNATURE.len()..]);
-            }
-            if code == APP2 && data.starts_with(ICC_SIGNATURE) {
-                jpeg_write_marker(&mut s.dst, APP2, data.as_ptr(), data.len() as _);
-            }
-            marker = m.next;
-        }
-        if let Some(orientation) = orientation.filter(|o| *o != 1) {
-            let exif = minimal_exif(orientation);
-            jpeg_write_marker(&mut s.dst, APP1, exif.as_ptr(), exif.len() as _);
-        }
-
-        jpeg_finish_compress(&mut s.dst);
-        s.finished = true;
-        jpeg_finish_decompress(&mut s.src);
-        (std::slice::from_raw_parts(s.out, s.out_len as usize).to_vec(), orientation)
-    }
-}
-
-unsafe extern "C" {
-    #[link_name = "free"]
-    fn libc_free(ptr: *mut std::ffi::c_void);
-}
 
 /// The orientation tag (0x0112) from IFD0 of a TIFF-structured EXIF block.
 fn exif_orientation(tiff: &[u8]) -> Option<u16> {
@@ -965,7 +814,7 @@ mod tests {
         let mut cmyk = Vec::new();
         jpeg_encoder::Encoder::new(&mut cmyk, 90).encode(&pixels, 32, 32, jpeg_encoder::ColorType::Cmyk).unwrap();
         // The transcode itself: an image this small comes out no smaller.
-        let out = received_jpeg::compact(&cmyk, Optimization::Max).unwrap();
+        let out = jpeg::compact(&cmyk, Optimization::Max).unwrap();
         assert_eq!(count(&out, b"Adobe"), 1);
         assert_eq!(count(&out, b"JFIF\0"), count(&cmyk, b"JFIF\0"));
         assert_eq!(decode_jpeg(&out), decode_jpeg(&cmyk));

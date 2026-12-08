@@ -81,7 +81,9 @@ and the rules it embeds from ClearURLs (LGPL-3.0-only), Copyright the
 ClearURLs authors, https://gitlab.com/ClearURLs/rules. Both are linked
 unmodified; this program's own rules are in crates/app/src/tracking.rs.
 
-JPEG optimization uses mozjpeg (IJG, BSD-3-Clause and Zlib licenses):
+JPEG optimization uses libjpeg-turbo-rs (MIT or Apache-2.0), a Rust
+reimplementation of libjpeg-turbo. The camera library (nokhwa) uses mozjpeg
+(IJG, BSD-3-Clause and Zlib licenses):
   This software is based in part on the work of the Independent JPEG Group.
 
 Other Rust dependencies (gpui, gpui-kit, oxipng, linkify, fst, sqlx and
