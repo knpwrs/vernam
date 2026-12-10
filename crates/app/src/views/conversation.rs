@@ -1015,25 +1015,7 @@ impl ConversationView {
         let pin = &self.pins[ix];
         let id = pin.id;
         let author = self.reactor_name(pin.author.as_deref(), cx);
-        let preview = if pin.deleted {
-            // A pin stays when its message is deleted for everyone; kept or
-            // not, it doesn't show what it said.
-            "This message was deleted".into()
-        } else if pin.view_once.is_some() {
-            // Desktop's `PinnedMessagesBar__MessagePreview__Text--ViewOnceMedia`.
-            "View-once media".into()
-        } else if !pin.body.is_empty() {
-            collapse_whitespace(&signal_store::hide_spoilers(&pin.body, &pin.styles))
-        } else {
-            match pin.attachments.first() {
-                Some(a) if a.sticker => "Sticker".into(),
-                Some(a) if a.gif => "GIF".into(),
-                Some(a) if a.content_type.starts_with("image/") => "Photo".into(),
-                Some(a) if a.content_type.starts_with("video/") => "Video".into(),
-                Some(_) => "File".into(),
-                None => String::new(),
-            }
-        };
+        let preview = message_preview(pin);
         let (state, view) = (self.state.clone(), cx.entity().downgrade());
         Some(
             div()
@@ -5356,8 +5338,33 @@ fn now_millis() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// A message's text on one line, as the pinned messages bar shows it (and
+/// the Later tab): spoilers hidden, or what it holds when it has no text.
+pub fn message_preview(message: &Message) -> String {
+    if message.deleted {
+        // A pin stays when its message is deleted for everyone; kept or
+        // not, it doesn't show what it said.
+        "This message was deleted".into()
+    } else if message.view_once.is_some() {
+        // Desktop's `PinnedMessagesBar__MessagePreview__Text--ViewOnceMedia`.
+        "View-once media".into()
+    } else if !message.body.is_empty() {
+        collapse_whitespace(&signal_store::hide_spoilers(&message.body, &message.styles))
+    } else {
+        match message.attachments.first() {
+            Some(a) if a.sticker => "Sticker".into(),
+            Some(a) if a.gif => "GIF".into(),
+            Some(a) if a.content_type.starts_with("image/") => "Photo".into(),
+            Some(a) if a.content_type.starts_with("video/") => "Video".into(),
+            Some(_) => "File".into(),
+            None => String::new(),
+        }
+    }
+}
+
 /// Desktop's "⋯" message menu (also on right-click): Forward, Select, Copy
-/// text, Info, Delete, and Retry Send for a failed message.
+/// text, Info, Delete, and Retry Send for a failed message; and Save for
+/// Later, which isn't Desktop's.
 fn message_menu(
     menu: gpui_kit::component::menu::PopupMenu,
     message: &Message,
@@ -5455,6 +5462,24 @@ fn message_menu(
             menu.item(PopupMenuItem::new("Pin").icon(IconName::Pin).on_click(move |_, window, cx| {
                 open_pin_dialog(state.clone(), id, pin_count, disappearing, window, cx)
             }))
+        };
+    }
+    // The Later tab's (`crate::views::later`), which Desktop doesn't have:
+    // any message, but one deleted with nothing kept.
+    if readable {
+        let state = state.clone();
+        menu = if state.read(cx).is_saved(id) {
+            menu.item(
+                PopupMenuItem::new("Remove from Later")
+                    .icon(IconName::BookmarkX)
+                    .on_click(move |_, _, cx| state.update(cx, |state, cx| state.remove_from_later(id, cx))),
+            )
+        } else {
+            menu.item(
+                PopupMenuItem::new("Save for Later")
+                    .icon(IconName::Bookmark)
+                    .on_click(move |_, _, cx| state.update(cx, |state, cx| state.save_for_later(id, cx))),
+            )
         };
     }
     menu = menu.item(

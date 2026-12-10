@@ -166,6 +166,7 @@ impl Sidebar {
                 | AppEvent::CreateStory(_)
                 | AppEvent::CallLinksChanged
                 | AppEvent::ScheduledChanged
+                | AppEvent::SavedChanged
                 | AppEvent::CallLinkCreated(_)
                 | AppEvent::Gifs { .. }
                 | AppEvent::KeyTransparencyFailed

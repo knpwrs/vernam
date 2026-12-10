@@ -12,6 +12,8 @@ gpui_kit::assets::icon_assets!(
         Archive,
         ArchiveRestore,
         BadgeCheck,
+        Bookmark,
+        BookmarkX,
         ArrowDown,
         Ban,
         Bell,
@@ -93,7 +95,8 @@ gpui_kit::assets::icon_assets!(
 /// Signal Desktop's own icons (AGPL-3.0-only, like this app), where Lucide
 /// has no match: the message status circles, the Signal chat's logo, the
 /// navigation tabs' icons, the hand on a photo's "View", and the filled
-/// play button on a video.
+/// play button on a video. The Later tab, which Desktop doesn't have, has
+/// Lucide's bookmark drawn at the rail's 20 points, outlined and filled.
 const SIGNAL_ICONS: &[(&str, &[u8])] = &[
     ("icons/signal/messagestatus-sending.svg", include_bytes!("../assets/icons/signal/messagestatus-sending.svg")),
     ("icons/signal/messagestatus-sent.svg", include_bytes!("../assets/icons/signal/messagestatus-sent.svg")),
@@ -109,6 +112,8 @@ const SIGNAL_ICONS: &[(&str, &[u8])] = &[
     ("icons/signal/nav-phone-fill.svg", include_bytes!("../assets/icons/signal/nav-phone-fill.svg")),
     ("icons/signal/nav-stories.svg", include_bytes!("../assets/icons/signal/nav-stories.svg")),
     ("icons/signal/nav-stories-fill.svg", include_bytes!("../assets/icons/signal/nav-stories-fill.svg")),
+    ("icons/later/nav-later.svg", include_bytes!("../assets/icons/later/nav-later.svg")),
+    ("icons/later/nav-later-fill.svg", include_bytes!("../assets/icons/later/nav-later-fill.svg")),
     ("icons/signal/nav-settings.svg", include_bytes!("../assets/icons/signal/nav-settings.svg")),
     ("icons/signal/nav-settings-fill.svg", include_bytes!("../assets/icons/signal/nav-settings-fill.svg")),
     ("icons/signal/nav-plus.svg", include_bytes!("../assets/icons/signal/nav-plus.svg")),

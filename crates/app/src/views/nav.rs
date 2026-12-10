@@ -1,5 +1,7 @@
 //! Desktop's navigation tabs (`NavTabs`): a rail with "Hide Tabs" at the
-//! top, then Chats, Calls and Stories, and Settings at the bottom. Hidden,
+//! top, then Chats, Calls and Stories, and Settings at the bottom. Later
+//! (messages saved for later, `crate::views::later`) follows Stories;
+//! Desktop has no such tab. Hidden,
 //! its toggle moves into the chat list's header with the other tabs'
 //! badges (`NavTabsToggle`). With more than one account in the app, they're
 //! listed over Settings (Desktop has one account, so no list).
@@ -13,9 +15,11 @@ use crate::theme::Palette;
 /// Desktop's `$NavTabs__width`.
 pub const NAV_WIDTH: f32 = 80.;
 
-/// A tab's icon: Desktop's, filled when selected.
+/// A tab's icon: Desktop's (Later's is Lucide's bookmark), filled when
+/// selected.
 fn icon(name: &str, selected: bool, color: Hsla) -> impl IntoElement {
-    let path = if selected { format!("icons/signal/nav-{name}-fill.svg") } else { format!("icons/signal/nav-{name}.svg") };
+    let dir = if name == "later" { "later" } else { "signal" };
+    let path = if selected { format!("icons/{dir}/nav-{name}-fill.svg") } else { format!("icons/{dir}/nav-{name}.svg") };
     svg().path(SharedString::from(path)).size(px(20.)).flex_none().text_color(color)
 }
 
@@ -126,6 +130,7 @@ pub fn render(state: &Entity<AppState>, palette: Palette, window: &gpui_kit::Win
         .child(tab_item("nav-chats", "Chats", "chat", NavTab::Chats, chats))
         .child(tab_item("nav-calls", "Calls", "phone", NavTab::Calls, 0))
         .when(stories_on, |d| d.child(tab_item("nav-stories", "Stories", "stories", NavTab::Stories, stories)))
+        .child(tab_item("nav-later", "Later", "later", NavTab::Later, 0))
         .child(div().flex_1())
         .children(accounts(palette, cx))
         .child(settings)

@@ -35,6 +35,7 @@ pub struct RootView {
     call_focused: bool,
     /// The Stories and Calls tabs' lists.
     stories: Entity<crate::views::stories::StoriesPane>,
+    later: Entity<crate::views::later::LaterPane>,
     calls: Entity<crate::views::calls::CallsPane>,
     /// The chosen call's details, beside the Calls tab's list.
     call_details: Entity<crate::views::calls::CallDetails>,
@@ -107,6 +108,7 @@ impl RootView {
             }),
         ];
         let stories = cx.new(|cx| crate::views::stories::StoriesPane::new(state.clone(), cx));
+        let later = cx.new(|cx| crate::views::later::LaterPane::new(state.clone(), cx));
         let calls = cx.new(|cx| crate::views::calls::CallsPane::new(state.clone(), window, cx));
         let call_details = cx.new(|cx| crate::views::calls::CallDetails::new(state.clone(), calls.clone(), cx));
         let mut this = Self {
@@ -119,6 +121,7 @@ impl RootView {
             call: None,
             call_focused: false,
             stories,
+            later,
             calls,
             call_details,
             story_viewer: None,
@@ -373,9 +376,9 @@ impl RootView {
         matches!(state.screen, Screen::Main) && !state.is_loading()
     }
 
-    /// The open chat's view, on the Chats tab.
+    /// The open chat's view, on the Chats tab (or beside the Later list).
     fn open_chat(&self, cx: &App) -> Option<Entity<ConversationView>> {
-        let ready = self.ready(cx) && self.state.read(cx).tab == NavTab::Chats;
+        let ready = self.ready(cx) && self.state.read(cx).tab.shows_chat();
         self.conversation.clone().filter(|_| ready)
     }
 
@@ -619,6 +622,7 @@ impl Render for RootView {
                             NavTab::Chats => self.sidebar.clone().into_any_element(),
                             NavTab::Stories => self.stories.clone().into_any_element(),
                             NavTab::Calls => self.calls.clone().into_any_element(),
+                            NavTab::Later => self.later.clone().into_any_element(),
                         })
                         .child(
                             div()
@@ -636,7 +640,8 @@ impl Render for RootView {
                 .child(div().flex_1().min_w_0().h_full().child(match (tab, &self.conversation) {
                     (NavTab::Stories, _) => crate::views::stories::render_placeholder(palette).into_any_element(),
                     (NavTab::Calls, _) => self.call_details.clone().into_any_element(),
-                    (_, Some(view)) if tab == NavTab::Chats => view.clone().into_any_element(),
+                    (_, Some(view)) if tab.shows_chat() => view.clone().into_any_element(),
+                    (NavTab::Later, None) => crate::views::later::render_placeholder(palette).into_any_element(),
                     (_, _) => div()
                         .size_full()
                         .flex()
@@ -673,6 +678,11 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if this.state.read(cx).is_loading() {
                     return;
+                }
+                // The search box is the chat list's, which the Later tab
+                // (not Desktop's) doesn't show: the Chats tab opens.
+                if this.state.read(cx).tab == NavTab::Later {
+                    this.state.update(cx, |state, cx| state.set_tab(NavTab::Chats, cx));
                 }
                 // A narrow list widens to search, as Desktop's does.
                 this.expand_sidebar(cx);

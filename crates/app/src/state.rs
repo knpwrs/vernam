@@ -17,6 +17,17 @@ pub enum NavTab {
     Chats,
     Calls,
     Stories,
+    /// Messages saved for later (Slack's "Later"; Desktop has no such
+    /// tab).
+    Later,
+}
+
+impl NavTab {
+    /// The open chat shows beside the tab's list: the Chats tab's, and
+    /// the Later tab's, where a saved message opens in its chat.
+    pub fn shows_chat(self) -> bool {
+        matches!(self, Self::Chats | Self::Later)
+    }
 }
 
 /// Settings key: the tabs are hidden (Desktop's `navTabsCollapsed`).
@@ -152,6 +163,8 @@ pub enum AppEvent {
     Error(SharedString),
     /// The scheduled messages changed (`AppState::scheduled`).
     ScheduledChanged,
+    /// The messages saved for later changed (`AppState::saved`).
+    SavedChanged,
     /// Answer to a username or phone number lookup.
     RecipientFound { query: String, result: Result<signal_store::DirectoryEntry, signal_backend::recipients::FindError> },
     /// GIF search results (`Err`: why not).
@@ -508,6 +521,18 @@ pub struct AppState {
     /// When this state was made: scheduled files older than this that no
     /// message has are left over, and pruned.
     scheduled_since: std::time::SystemTime,
+    /// The messages saved for later, most recently saved first
+    /// (`crate::views::later`).
+    pub saved: Vec<signal_store::SavedMessage>,
+    /// The newest `reload_saved` read; an older one finishing late is
+    /// dropped.
+    saved_read: u64,
+    /// A `reload_saved` read hasn't come back: it may predate a change
+    /// that `saved` can't tell concerns it yet.
+    saved_loading: bool,
+    /// Something changed while that read was under way: it's read once
+    /// more when it's back (once, however many changes came meanwhile).
+    saved_stale: bool,
     /// The chat list (and who's unverified) has been read since the
     /// account came up: until then a due message can't be checked.
     conversations_loaded: bool,
@@ -684,6 +709,10 @@ impl AppState {
             scheduled_held_told: Default::default(),
             scheduled_failed: HashMap::new(),
             scheduled_since: std::time::SystemTime::now(),
+            saved: Vec::new(),
+            saved_read: 0,
+            saved_loading: false,
+            saved_stale: false,
             conversations_loaded: false,
             link_lookup: None,
             pending_links: Vec::new(),
@@ -752,7 +781,7 @@ impl AppState {
             return;
         }
         if self.window_active && self.selected.as_ref() == Some(&conversation) {
-            if self.tab == NavTab::Chats && self.prefs.on(crate::prefs::Toggle::MessageSounds) {
+            if self.tab.shows_chat() && self.prefs.on(crate::prefs::Toggle::MessageSounds) {
                 crate::sounds::play(crate::sounds::Sound::Pop);
             }
             return;
@@ -1261,6 +1290,7 @@ impl AppState {
                 self.start_unread_reminders(cx);
                 self.reload_scheduled(cx);
                 self.prune_scheduled_files();
+                self.reload_saved(cx);
                 for url in std::mem::take(&mut self.pending_links) {
                     self.open_signal_link(&url, cx);
                 }
@@ -1298,6 +1328,8 @@ impl AppState {
                 conversation,
                 message_id,
             } => {
+                // Edited, or deleted (which takes it off the list).
+                self.saved_changed(Some(message_id), &conversation, cx);
                 // (The backend ends the sender's typing indicator itself.)
                 cx.emit(AppEvent::MessageChanged {
                     conversation,
@@ -1306,6 +1338,7 @@ impl AppState {
                 self.reload_conversations_soon(cx);
             }
             Event::MessageRemoved { conversation, message_id } => {
+                self.saved_changed(Some(message_id), &conversation, cx);
                 cx.emit(AppEvent::MessageRemoved { conversation, message_id });
                 self.reload_conversations_soon(cx);
             }
@@ -1423,10 +1456,12 @@ impl AppState {
                 self.notify_poll(conversation, message_id, sender, ended, cx)
             }
             Event::ConversationCleared(conversation) => {
+                self.saved_changed(None, &conversation, cx);
                 cx.emit(AppEvent::ConversationCleared(conversation));
                 self.reload_conversations(cx);
             }
             Event::ConversationRemoved(conversation) => {
+                self.saved_changed(None, &conversation, cx);
                 self.typing.remove(&conversation);
                 if self.selected.as_ref() == Some(&conversation) {
                     self.select(None, cx);
@@ -1603,6 +1638,14 @@ impl AppState {
                 self.chat_folders.clear();
                 self.selected_folder = None;
                 self.link_lookup = None;
+                // Its saved messages; a read under way is dropped.
+                self.saved.clear();
+                self.saved_read += 1;
+                self.saved_loading = false;
+                self.saved_stale = false;
+                if self.tab == NavTab::Later {
+                    self.tab = NavTab::Chats;
+                }
                 self.pending_links.clear();
                 self.has_giphy_key = std::env::var_os("GIPHY_API_KEY").is_some();
                 self.image_optimization = Default::default();
@@ -2293,6 +2336,109 @@ impl AppState {
         let dir = self.scheduled_dir();
         let done = self.backend.spawn(async move { db.delete_scheduled_message(id, &dir).await });
         self.after_scheduled_change(done, "Couldn't delete the scheduled message", cx);
+    }
+
+    /// Whether message `id` is saved for later.
+    pub fn is_saved(&self, id: i64) -> bool {
+        self.saved.iter().any(|s| s.message.id == id)
+    }
+
+    /// After a change to message `id` (or, `None`, to some of `chat`'s),
+    /// reads the Later list again if it's listed. A read under way may
+    /// have read it before the change (just saved, say), so that read is
+    /// marked to be followed by another rather than replaced, which a
+    /// burst of changes (catching up) would do over and over.
+    fn saved_changed(&mut self, id: Option<i64>, chat: &ConversationId, cx: &mut Context<Self>) {
+        if self.saved_loading {
+            self.saved_stale = true;
+            return;
+        }
+        let listed = match id {
+            Some(id) => self.is_saved(id),
+            None => self.saved.iter().any(|s| s.message.conversation_id == *chat),
+        };
+        if listed {
+            self.reload_saved(cx);
+        }
+    }
+
+    /// Reads the messages saved for later again.
+    pub fn reload_saved(&mut self, cx: &mut Context<Self>) {
+        self.saved_read += 1;
+        self.saved_loading = true;
+        self.saved_stale = false;
+        let read = self.saved_read;
+        let db = self.backend.db().clone();
+        let query = self.backend.spawn(async move { db.saved_messages().await });
+        cx.spawn(async move |this, cx| {
+            let saved = query.await;
+            let _ = this.update(cx, |this, cx| {
+                if read != this.saved_read {
+                    return;
+                }
+                this.saved_loading = false;
+                if std::mem::take(&mut this.saved_stale) {
+                    this.reload_saved(cx);
+                }
+                match saved {
+                    Ok(saved) => {
+                        this.saved = saved;
+                        cx.emit(AppEvent::SavedChanged);
+                        cx.notify();
+                    }
+                    Err(error) => tracing::warn!(error = %error, "couldn't read the messages saved for later"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Saves a message for later, to do.
+    pub fn save_for_later(&mut self, message_id: i64, cx: &mut Context<Self>) {
+        let db = self.backend.db().clone();
+        let now = chrono::Utc::now().timestamp_millis();
+        let done = self.backend.spawn(async move { db.save_for_later(message_id, now).await });
+        self.after_saved_change(done, "Couldn't save the message for later", cx);
+    }
+
+    /// Takes a message off the Later list.
+    pub fn remove_from_later(&mut self, message_id: i64, cx: &mut Context<Self>) {
+        let db = self.backend.db().clone();
+        let done = self.backend.spawn(async move { db.remove_from_later(message_id).await });
+        self.after_saved_change(done, "Couldn't remove the message from Later", cx);
+    }
+
+    /// Marks a saved message done, or to do again.
+    pub fn set_later_done(&mut self, message_id: i64, done: bool, cx: &mut Context<Self>) {
+        let db = self.backend.db().clone();
+        let at = done.then(|| chrono::Utc::now().timestamp_millis());
+        let done = self.backend.spawn(async move { db.set_later_completed(message_id, at).await });
+        self.after_saved_change(done, "Couldn't change the saved message", cx);
+    }
+
+    /// Takes every message marked done off the Later list.
+    pub fn clear_later_done(&mut self, cx: &mut Context<Self>) {
+        let db = self.backend.db().clone();
+        let done = self.backend.spawn(async move { db.clear_completed_later().await.map(|n| n > 0) });
+        self.after_saved_change(done, "Couldn't clear the completed messages", cx);
+    }
+
+    fn after_saved_change(
+        &mut self,
+        done: impl std::future::Future<Output = signal_store::Result<bool>> + 'static,
+        failed: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = done {
+                    cx.emit(AppEvent::Error(format!("{failed}: {error}").into()));
+                }
+                this.reload_saved(cx);
+            });
+        })
+        .detach();
     }
 
     fn after_scheduled_change(
@@ -3372,6 +3518,9 @@ impl AppState {
     }
 
     pub fn search_in_chat(&mut self, conversation: ConversationId, cx: &mut Context<Self>) {
+        // The search box is the chat list's, which the Later tab doesn't
+        // show: the Chats tab opens with the chat still open.
+        self.set_tab(NavTab::Chats, cx);
         cx.emit(AppEvent::SearchInChat(conversation));
     }
 
