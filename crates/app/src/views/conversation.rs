@@ -3692,7 +3692,6 @@ fn render_meta(message: &Message, color: Hsla, palette: Palette, clicks: &MetaCl
             ),
             None => d.child("Edited ·"),
         })
-        .when(message.expires_in > 0, |d| d.child(Icon::new(IconName::Timer).size_3().text_color(color)))
         .when(message.status == DeliveryStatus::Failed && outgoing && !message.deleted, |d| {
             d.child(div().text_color(palette.danger).child("Not sent"))
         })
@@ -3720,6 +3719,9 @@ fn render_meta(message: &Message, color: Hsla, palette: Palette, clicks: &MetaCl
             (true, None) => d.child(div().text_color(palette.danger).child("Delete failed")),
             (false, _) => d.child(message_time(message.sent_at)),
         })
+        // The timer follows the time, as in Desktop's `MessageMetadata`
+        // (ts/components/conversation/MessageMetadata.dom.tsx).
+        .when(message.expires_in > 0, |d| d.child(Icon::new(IconName::Timer).size_3().text_color(color)))
         // Desktop leaves 6pt before the status icon.
         .when_some(status, |d, s| d.child(div().ml(px(STATUS_GAP)).child(s)))
         .into_any_element()
