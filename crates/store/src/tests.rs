@@ -1241,7 +1241,9 @@ async fn notices_dont_hide_the_last_receipt() {
 /// Undoes the migrations after the init, which an old database never had.
 async fn drop_later_migrations(db: &AppDb) {
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version > ?").bind(INIT_VERSION).execute(&db.writer).await.unwrap();
-    // Newest first: its trigger reads `kept_deleted`.
+    // Newest first: their triggers read `kept_deleted`.
+    sqlx::query("DROP TRIGGER messages_deleted_saved").execute(&db.writer).await.unwrap();
+    sqlx::query("DROP TABLE saved_messages").execute(&db.writer).await.unwrap();
     undo_reactions_table(db).await;
     sqlx::query("DROP INDEX messages_author").execute(&db.writer).await.unwrap();
     sqlx::query("DROP INDEX messages_quote_author").execute(&db.writer).await.unwrap();
@@ -3768,4 +3770,63 @@ async fn new_chat_lists_people_we_trust_as_desktop_does() {
     assert!(by("Note to Self").me);
     assert_eq!((by("Ben").about.as_str(), by("Ben").about_emoji.as_str(), by("Ben").profile_given.as_str()), ("Out hiking", "🥾", "Benjamin"));
     assert_eq!(by("Gus").phone.as_deref(), Some("+15550100"));
+}
+
+#[tokio::test]
+async fn saved_for_later_lists_marks_done_and_leaves_with_the_message() {
+    let db = test_db().await;
+    let first = db.insert_message(&incoming("d:alice", "alice", 10, "call the bank")).await.unwrap();
+    let second = db.insert_message(&outgoing("g:x", 20, "book the room")).await.unwrap();
+    assert!(db.save_for_later(first, 100).await.unwrap());
+    assert!(db.save_for_later(second, 200).await.unwrap());
+    // Saved again, it keeps when it was first saved.
+    assert!(!db.save_for_later(first, 300).await.unwrap());
+    let saved = db.saved_messages().await.unwrap();
+    assert_eq!(saved.iter().map(|s| (s.message.id, s.saved_at)).collect::<Vec<_>>(), vec![(second, 200), (first, 100)]);
+    assert_eq!(saved[1].message.body, "call the bank");
+    assert!(saved.iter().all(|s| !s.done()));
+
+    // Done, and to do again.
+    assert!(db.set_later_completed(first, Some(400)).await.unwrap());
+    assert_eq!(db.saved_messages().await.unwrap()[1].completed_at, Some(400));
+    assert!(db.set_later_completed(first, None).await.unwrap());
+    assert!(!db.saved_messages().await.unwrap()[1].done());
+    assert!(db.remove_from_later(second).await.unwrap());
+    assert!(!db.remove_from_later(second).await.unwrap());
+    assert!(!db.set_later_completed(second, Some(1)).await.unwrap());
+
+    // Any message can be saved, a notice too; one deleted and not kept,
+    // or missing, can't.
+    let notice = db.insert_notice(&conv("g:x"), 30, &Notice::Timer { by: None, seconds: 60 }).await.unwrap().unwrap();
+    assert!(db.save_for_later(notice, 1).await.unwrap());
+    db.remove_from_later(notice).await.unwrap();
+    let deleted = db.insert_message(&incoming("g:x", "a", 40, "gone")).await.unwrap();
+    db.mark_deleted(deleted).await.unwrap();
+    assert!(!db.save_for_later(deleted, 1).await.unwrap());
+    assert!(!db.save_for_later(9_999, 1).await.unwrap());
+
+    // Deleted for everyone and not kept, deleted for me, or its chat
+    // deleted, it leaves the list; kept, it stays until it's erased.
+    let erased = db.insert_message(&incoming("g:x", "a", 50, "erased")).await.unwrap();
+    let kept = db.insert_message(&incoming("g:x", "a", 60, "kept")).await.unwrap();
+    let mine = db.insert_message(&incoming("g:x", "a", 70, "removed")).await.unwrap();
+    for id in [erased, kept, mine] {
+        db.save_for_later(id, 500).await.unwrap();
+    }
+    db.mark_deleted(erased).await.unwrap();
+    db.set_setting(KEEP_DELETED_MESSAGES, "true").await.unwrap();
+    db.keep_deleted(kept).await.unwrap();
+    db.remove_message(mine).await.unwrap();
+    let ids = |saved: Vec<SavedMessage>| saved.into_iter().map(|s| s.message.id).collect::<Vec<_>>();
+    assert_eq!(ids(db.saved_messages().await.unwrap()), vec![kept, first]);
+    db.erase_kept_deletes().await.unwrap();
+    assert_eq!(ids(db.saved_messages().await.unwrap()), vec![first]);
+    // Done ones are cleared together.
+    let other = db.insert_message(&incoming("g:x", "a", 80, "later")).await.unwrap();
+    db.save_for_later(other, 600).await.unwrap();
+    db.set_later_completed(other, Some(700)).await.unwrap();
+    assert_eq!(db.clear_completed_later().await.unwrap(), 1);
+    assert_eq!(ids(db.saved_messages().await.unwrap()), vec![first]);
+    db.remove_conversation(&conv("d:alice")).await.unwrap();
+    assert!(db.saved_messages().await.unwrap().is_empty());
 }
