@@ -2551,8 +2551,8 @@ impl ConversationView {
             .as_deref()
             .and_then(|author| self.state.read(cx).conversation(&self.id)?.member_labels.get(author).cloned());
 
-        // Like Signal Desktop, a downloaded photo fills the bubble edge to edge
-        // and sets its width, and two or more photos and videos make its grid;
+        // Like Signal Desktop, a downloaded photo or any video fills the bubble
+        // edge to edge and sets its width, and two or more photos and videos make its grid;
         // a caption wraps below either.
         let max_receive = self.state.read(cx).remote_config().attachment_max_receive_bytes();
         let grid = !message.deleted
@@ -2563,7 +2563,13 @@ impl ConversationView {
             .flatten()
             .filter(|a| a.content_type.starts_with("image/") || a.gif)
             .and_then(|a| Some((a.local_path.clone()?, media_size(a.width, a.height), viewed_image(a), a.gif)));
-        if grid || photo.is_some() {
+        // A single video fills the bubble too, downloaded or not, as Desktop's
+        // `ImageGrid` draws it (ts/components/conversation/Message.dom.tsx).
+        let video = (!message.deleted && !grid)
+            .then(|| message.attachments.first())
+            .flatten()
+            .filter(|a| a.content_type.starts_with("video/") && !a.gif && !a.sticker && !too_big(a, max_receive));
+        if grid || photo.is_some() || video.is_some() {
             let photo_message = message.id;
             let header = (show_author && !outgoing) || message.quote.is_some();
             let caption = !message.body.is_empty();
@@ -2623,7 +2629,13 @@ impl ConversationView {
                         .into_any_element();
                     (width, image, viewed, gif)
                 }
-                None => (GRID_WIDTH, render_grid(message, radii, hairline, palette, &self.state, cx), None, false),
+                None => match video {
+                    Some(video) => {
+                        let (width, _) = media_size(video.width, video.height);
+                        (width, render_video(message.id, 0, video, Some((radii, hairline)), &self.state, cx), None, false)
+                    }
+                    None => (GRID_WIDTH, render_grid(message, radii, hairline, palette, &self.state, cx), None, false),
+                },
             };
             return corners
                 .apply(div())
@@ -4860,10 +4872,16 @@ fn render_audio(
 /// A video in a message: its first frame with a play button (Desktop's
 /// look), which opens the player; before it's downloaded, a download button
 /// and its size.
+/// A video: its first frame (or, before it downloads, its backup thumbnail)
+/// with a play or download button. `edge` places it edge to edge in its
+/// bubble, as Desktop's `ImageGrid` does a single video: it takes the
+/// bubble's width, rounds only the corners it shares with the bubble (top
+/// left, top right, bottom left, bottom right) and gets the photo hairline.
 fn render_video(
     message_id: i64,
     index: usize,
     attachment: &AttachmentMeta,
+    edge: Option<([f32; 4], Hsla)>,
     state: &Entity<AppState>,
     cx: &mut Context<ConversationView>,
 ) -> AnyElement {
@@ -4875,6 +4893,8 @@ fn render_video(
         None => attachment.thumbnail_path.as_ref().map(|t| std::path::PathBuf::from(t).into()),
     };
     let white = gpui_kit::hsla(0., 0., 1., 1.);
+    // Among other content it keeps `rounded_lg`'s 8pt corners.
+    let radii = edge.map(|(radii, _)| radii).unwrap_or([8.; 4]);
     let badge = |icon: IconName| {
         div()
             .size(px(48.))
@@ -4887,51 +4907,48 @@ fn render_video(
     };
     let file_name = attachment.file_name.clone();
     let size = attachment.size;
-    div()
-        .id(SharedString::from(format!("video-{message_id}-{index}")))
-        .debug_selector(move || format!("video-{message_id}-{index}"))
-        .relative()
-        .w(px(w))
-        .h(px(h))
-        .rounded_lg()
-        .overflow_hidden()
-        .cursor_pointer()
-        .bg(gpui_kit::hsla(0., 0., 0.1, 1.))
-        // Rounded itself: gpui's clip to the box above is a plain rectangle.
-        .when_some(poster, |d, poster| {
-            d.child(
-                img(poster)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .aspect_ratio(w / h)
-                    .rounded_lg()
-                    .object_fit(gpui_kit::ObjectFit::Cover),
-            )
-        })
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(badge(if path.is_some() { IconName::Play } else { IconName::Download }))
-                .when(path.is_none(), |d| {
-                    d.child(div().text_xs().text_color(white).child(crate::views::common::format_size(size)))
-                }),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| match &path {
-            Some(path) => {
-                let in_chat = Some(crate::views::lightbox::InChat::new(this.id.clone(), message_id, index));
-                let video = crate::views::video_viewer::ViewedVideo { path: path.clone(), file_name: file_name.clone(), view_once: false, in_chat };
-                this.state.update(cx, |state, cx| state.view_video(video, cx));
-            }
-            None => this.state.read(cx).send(Command::FetchAttachment { message_id, index }),
-        }))
-        .into_any_element()
+    round(
+        div()
+            .id(SharedString::from(format!("video-{message_id}-{index}")))
+            .debug_selector(move || format!("video-{message_id}-{index}"))
+            .relative()
+            .map(|d| if edge.is_some() { d.w_full() } else { d.w(px(w)) })
+            .h(px(h))
+            .overflow_hidden()
+            .cursor_pointer()
+            .bg(gpui_kit::hsla(0., 0., 0.1, 1.)),
+        radii,
+    )
+    // Rounded itself: gpui's clip to the box above is a plain rectangle.
+    .when_some(poster, |d, poster| {
+        d.child(round(img(poster).absolute().inset_0().size_full().aspect_ratio(w / h).object_fit(gpui_kit::ObjectFit::Cover), radii))
+    })
+    .when_some(edge, |d, (_, hairline)| d.child(round(div().absolute().inset_0().border_1().border_color(hairline), radii)))
+    .child(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .map(|d| match path {
+                Some(_) => d.child(badge(IconName::Play)),
+                None => d
+                    .child(badge(IconName::Download))
+                    .child(div().text_xs().text_color(white).child(crate::views::common::format_size(size))),
+            }),
+    )
+    .on_click(cx.listener(move |this, _, _, cx| match &path {
+        Some(path) => {
+            let in_chat = Some(crate::views::lightbox::InChat::new(this.id.clone(), message_id, index));
+            let video = crate::views::video_viewer::ViewedVideo { path: path.clone(), file_name: file_name.clone(), view_once: false, in_chat };
+            this.state.update(cx, |state, cx| state.view_video(video, cx));
+        }
+        None => this.state.read(cx).send(Command::FetchAttachment { message_id, index }),
+    }))
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4949,7 +4966,7 @@ fn render_attachment(
         return render_audio(message_id, index, attachment, title, fg, state, cx);
     }
     if attachment.content_type.starts_with("video/") && !attachment.gif && !attachment.sticker {
-        return render_video(message_id, index, attachment, state, cx);
+        return render_video(message_id, index, attachment, None, state, cx);
     }
     let is_image = attachment.content_type.starts_with("image/");
     if let (true, Some(path)) = (is_image, attachment.local_path.as_ref()) {
@@ -6634,6 +6651,11 @@ mod tests {
         assert_eq!((alone.size.width, alone.size.height), (px(300.), px(225.)));
         let alone = bounds(&mut cx, format!("video-{video}-0"));
         assert_eq!((alone.size.width, alone.size.height), (px(300.), px(400.)));
+        // A lone video fills its bubble edge to edge, as a photo does, with
+        // the caption below it.
+        let bubble = bounds(&mut cx, format!("bubble-{video}"));
+        assert_eq!((bubble.origin, bubble.size.width), (alone.origin, alone.size.width), "{bubble:?} {alone:?}");
+        assert!(bubble.size.height > alone.size.height, "the caption goes below: {bubble:?}");
         // Together, Desktop's grid of two, with its pill to download both.
         let first = bounds(&mut cx, format!("grid-{both}-0"));
         let second = bounds(&mut cx, format!("grid-{both}-1"));
