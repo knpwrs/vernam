@@ -4522,18 +4522,7 @@ fn render_grid(
                 .child(picture)
                 // Desktop's play button on a downloaded video (`module-image__overlay-circle`).
                 .when(video && local.is_some() && !last, |d| {
-                    d.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
-                            div()
-                                .size(px(48.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(gpui_kit::hsla(0., 0., 0., 0.55))
-                                .child(Icon::new(IconName::Play).size_6().text_color(white)),
-                        ),
-                    )
+                    d.child(div().absolute().inset_0().flex().items_center().justify_center().child(play_badge()))
                 })
                 // The rest, counted over the last cell, which darkens
                 // (`module-image__border-overlay--dark`, black at 20%).
@@ -4872,6 +4861,20 @@ fn render_audio(
 /// A video in a message: its first frame with a play button (Desktop's
 /// look), which opens the player; before it's downloaded, a download button
 /// and its size.
+/// Desktop's play button over a downloaded video (`module-image__overlay-circle`
+/// and `module-image__play-icon`, stylesheets/_modules.scss): a 50pt circle of
+/// black at 80% with a filled 24pt triangle.
+fn play_badge() -> gpui_kit::Div {
+    div()
+        .size(px(50.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(gpui_kit::hsla(0., 0., 0., 0.8))
+        .child(gpui_kit::svg().path("icons/signal/play-fill.svg").size(px(24.)).text_color(gpui_kit::hsla(0., 0., 1., 1.)))
+}
+
 /// A video: its first frame (or, before it downloads, its backup thumbnail)
 /// with a play or download button. `edge` places it edge to edge in its
 /// bubble, as Desktop's `ImageGrid` does a single video: it takes the
@@ -4895,16 +4898,6 @@ fn render_video(
     let white = gpui_kit::hsla(0., 0., 1., 1.);
     // Among other content it keeps `rounded_lg`'s 8pt corners.
     let radii = edge.map(|(radii, _)| radii).unwrap_or([8.; 4]);
-    let badge = |icon: IconName| {
-        div()
-            .size(px(48.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.55))
-            .child(Icon::new(icon).size_6().text_color(white))
-    };
     let file_name = attachment.file_name.clone();
     let size = attachment.size;
     round(
@@ -4934,9 +4927,18 @@ fn render_video(
             .justify_center()
             .gap_2()
             .map(|d| match path {
-                Some(_) => d.child(badge(IconName::Play)),
+                Some(_) => d.child(play_badge()),
                 None => d
-                    .child(badge(IconName::Download))
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(gpui_kit::hsla(0., 0., 0., 0.55))
+                            .child(Icon::new(IconName::Download).size_6().text_color(white)),
+                    )
                     .child(div().text_xs().text_color(white).child(crate::views::common::format_size(size))),
             }),
     )
