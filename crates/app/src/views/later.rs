@@ -128,7 +128,7 @@ fn row_button(id: SharedString, icon: IconName, tooltip: &'static str, palette: 
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
-        .p_1p5()
+        .p_1()
         .rounded_full()
         .cursor_pointer()
         .hover(|d| d.bg(palette.row_selected))
@@ -244,6 +244,7 @@ impl Render for LaterPane {
                                 let key = key.clone();
                                 move || key.to_string()
                             })
+                            .relative()
                             .mx_2()
                             .px(px(10.))
                             .py_2()
@@ -297,11 +298,16 @@ impl Render for LaterPane {
                                     )
                                     .child(div().text_sm().text_color(palette.text_secondary).line_clamp(2).child(text)),
                             )
-                            // Shown on hover, as Slack's row actions.
+                            // Shown on hover, as Slack's row actions. They float over the
+                            // time, on the row's hover color, so the text doesn't reflow.
                             .when(hovered == Some(id), |d| d.child(
                                 div()
-                                    .flex_none()
+                                    .absolute()
+                                    .top(px(6.))
+                                    .right(px(6.))
                                     .flex()
+                                    .rounded_full()
+                                    .bg(palette.row_hover)
                                     .child(
                                         row_button(
                                             format!("later-toggle-{id}").into(),
