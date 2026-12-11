@@ -2338,6 +2338,12 @@ impl AppState {
         self.after_scheduled_change(done, "Couldn't delete the scheduled message", cx);
     }
 
+    /// How many saved messages aren't done: the Later tab's badge, as Slack
+    /// counts its Later items in progress.
+    pub fn later_in_progress(&self) -> usize {
+        self.saved.iter().filter(|s| !s.done()).count()
+    }
+
     /// Whether message `id` is saved for later.
     pub fn is_saved(&self, id: i64) -> bool {
         self.saved.iter().any(|s| s.message.id == id)

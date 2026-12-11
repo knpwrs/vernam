@@ -81,9 +81,9 @@ fn item(
 
 /// The rail.
 pub fn render(state: &Entity<AppState>, palette: Palette, window: &gpui_kit::Window, cx: &mut App) -> AnyElement {
-    let (tab, chats, stories, stories_on) = {
+    let (tab, chats, stories, stories_on, later) = {
         let s = state.read(cx);
-        (s.tab, s.unread_chats_badge() as usize, s.unread_story_chats(), !s.stories_disabled)
+        (s.tab, s.unread_chats_badge() as usize, s.unread_story_chats(), !s.stories_disabled, s.later_in_progress())
     };
     let tab_item = |id, label, icon_name, which: NavTab, count| {
         let state = state.clone();
@@ -130,7 +130,7 @@ pub fn render(state: &Entity<AppState>, palette: Palette, window: &gpui_kit::Win
         .child(tab_item("nav-chats", "Chats", "chat", NavTab::Chats, chats))
         .child(tab_item("nav-calls", "Calls", "phone", NavTab::Calls, 0))
         .when(stories_on, |d| d.child(tab_item("nav-stories", "Stories", "stories", NavTab::Stories, stories)))
-        .child(tab_item("nav-later", "Later", "later", NavTab::Later, 0))
+        .child(tab_item("nav-later", "Later", "later", NavTab::Later, later))
         .child(div().flex_1())
         .children(accounts(palette, cx))
         .child(settings)

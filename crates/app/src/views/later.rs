@@ -141,7 +141,7 @@ impl Render for LaterPane {
         let palette = Palette::get(cx);
         let state = self.state.read(cx);
         let collapsed = state.nav_collapsed;
-        let in_progress = state.saved.iter().filter(|s| !s.done()).count();
+        let in_progress = state.later_in_progress();
         let completed = state.saved.len() - in_progress;
         let completed_view = self.filter == Filter::Completed;
         let rows: Vec<(SavedMessage, Option<signal_store::Conversation>, Option<String>, String)> = self
@@ -381,6 +381,7 @@ mod tests {
         });
         wait(&mut vcx, "both saved", &mut |cx| state.read_with(cx, |s, _| s.is_saved(first) && s.is_saved(second)));
         assert!(shows(&mut vcx, "nav-later"));
+        assert_eq!(state.read_with(&vcx, |s, _| s.later_in_progress()), 2, "the tab's badge");
         let first_row: &'static str = format!("later-{first}").leak();
         let second_row: &'static str = format!("later-{second}").leak();
         wait(&mut vcx, "the rows", &mut |cx| cx.debug_bounds(first_row).is_some() && cx.debug_bounds(second_row).is_some());
@@ -401,6 +402,7 @@ mod tests {
         click_at(&mut vcx, toggle);
         wait(&mut vcx, "done", &mut |cx| state.read_with(cx, |s, _| s.saved.iter().any(|m| m.message.id == first && m.done())));
         assert!(!shows(&mut vcx, first_row), "not in progress any more");
+        assert_eq!(state.read_with(&vcx, |s, _| s.later_in_progress()), 1, "a done one leaves the badge");
         click_at(&mut vcx, "later-completed");
         wait(&mut vcx, "the completed row", &mut |cx| cx.debug_bounds(first_row).is_some());
         click_at(&mut vcx, "later-clear-completed");
