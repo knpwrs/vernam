@@ -229,3 +229,8 @@ this revision on 2026-11-05. Changes:
   file whose download breaks off, that doesn't decrypt or whose key isn't
   64 bytes, and one that ends inside a contact's photo (the new
   `ParseContactError::TruncatedAvatar`, after which the rest is skipped).
+- `src/push_service/mod.rs`: a 401 or 403 when the authenticated websocket
+  connects is `ServiceError::Unauthorized`, as it is for HTTP calls. The
+  server answers an unlinked device that way, and upstream's generic
+  websocket error left the app retrying, shown as offline, instead of
+  reporting the device unlinked.

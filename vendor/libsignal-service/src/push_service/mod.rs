@@ -169,6 +169,18 @@ impl PushService {
         }
 
         let response = builder.upgrade().send().await?;
+        // signal-gpui: the server refuses an unlinked device's credentials at
+        // the upgrade, with 401 or 403. Report that as the HTTP calls do
+        // (`baseline_decode`), so the app sees the device was unlinked
+        // rather than retrying forever.
+        if identified
+            && matches!(
+                response.status(),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+            )
+        {
+            return Err(ServiceError::Unauthorized);
+        }
         // signal-gpui: the authenticated connection's `X-Signal-Alert`s and
         // `X-Signal-Timestamp`, as libsignal-net hands Desktop them
         // (`onReceivedAlerts`, `onServerTimestamp`).
