@@ -899,7 +899,10 @@ impl<S: Store> Manager<S, Registered> {
                                         match retrieved {
                                             Ok(contacts) => {
                                                 info!("saving contacts");
-                                                for contact in contacts.filter_map(Result::ok) {
+                                                let contacts = contacts.filter_map(|contact| {
+                                                    contact.inspect_err(|error| warn!(%error, "skipped a synced contact")).ok()
+                                                });
+                                                for contact in contacts {
                                                     if let Err(error) = state
                                                         .store
                                                         .save_contact(&contact.into())

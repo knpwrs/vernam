@@ -71,6 +71,8 @@ Changes:
   username a `https://signal.me/#eu/…` link holds through
   libsignal-service's `look_up_username_link`, for opening those links
   (Desktop's `resolveUsernameByLinkBase64`). Upstream has no call for it.
+- `src/manager/registered.rs`: a synced contact that doesn't parse is
+  logged before it's skipped (upstream skips it silently).
 
 - `src/model/messages.rs`, `src/manager/registered.rs`:
   `Received::DecryptionError` carries the sender's device and is only for
@@ -222,3 +224,8 @@ this revision on 2026-11-05. Changes:
 - `src/push_service/linking.rs`, `src/websocket/account.rs`: the
   `replyPrivately` capability (Desktop commit 0a01c0b), advertised when
   linking and read from other people's profiles.
+- `src/receiver.rs`, `src/models.rs`: `retrieve_contacts` returns errors
+  where upstream panics, which ended the app's receive loop: a contacts
+  file whose download breaks off, that doesn't decrypt or whose key isn't
+  64 bytes, and one that ends inside a contact's photo (the new
+  `ParseContactError::TruncatedAvatar`, after which the rest is skipped).

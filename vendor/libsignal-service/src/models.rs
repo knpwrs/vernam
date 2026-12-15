@@ -40,6 +40,8 @@ pub enum ParseContactError {
     MissingProfileKey,
     #[error("missing avatar content-type")]
     MissingAvatarContentType,
+    #[error("the contacts file ends inside a contact's photo")]
+    TruncatedAvatar,
 }
 
 impl Contact {

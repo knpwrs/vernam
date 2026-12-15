@@ -73,22 +73,23 @@ impl MessageReceiver {
             };
 
             let mut ciphertext = Vec::new();
-            stream
-                .read_to_end(&mut ciphertext)
-                .await
-                .expect("streamed attachment");
+            // Errors, not panics: a panic here ends the receive loop.
+            stream.read_to_end(&mut ciphertext).await?;
 
             let key_material = blob.key();
-            assert_eq!(
-                key_material.len(),
-                64,
-                "key material for attachments is ought to be 64 bytes"
-            );
+            if key_material.len() != 64 {
+                return Err(ServiceError::InvalidFrame {
+                    reason: "the contacts file's key isn't 64 bytes",
+                });
+            }
             let mut key = [0u8; 64];
             key.copy_from_slice(key_material);
 
-            decrypt_in_place(key, &mut ciphertext)
-                .expect("attachment decryption");
+            decrypt_in_place(key, &mut ciphertext).map_err(|_| {
+                ServiceError::InvalidFrame {
+                    reason: "the contacts file doesn't decrypt",
+                }
+            })?;
 
             Ok(DeviceContactsIterator::new(Bytes::from(ciphertext)))
         } else {
@@ -128,6 +129,12 @@ impl Iterator for DeviceContactsIterator {
             ..
         }) = contact_details.avatar
         {
+            // A photo longer than what's left: the file ends early. The
+            // rest can't be read, and `copy_to_bytes` would panic.
+            if length as usize > self.decrypted_buffer.remaining() {
+                self.decrypted_buffer.clear();
+                return Some(Err(ParseContactError::TruncatedAvatar));
+            }
             Some(self.decrypted_buffer.copy_to_bytes(length as usize))
         } else {
             None
