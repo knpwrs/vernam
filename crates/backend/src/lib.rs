@@ -358,7 +358,8 @@ pub struct GroupLinkPreview {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    /// Starts linking as a secondary device. Emits `Event::LinkUrl` then `Event::Linked`.
+    /// Starts linking as a secondary device. Emits `Event::LinkUrl` (asking the
+    /// phone for message history) then `Event::Linked`.
     Link,
     SendText {
         conversation: ConversationId,

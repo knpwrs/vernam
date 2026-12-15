@@ -38,7 +38,7 @@ pub fn render(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> im
                 }
             }))
             .into_any_element(),
-        (Some(url), None) => qr_code(with_history(url.as_str()).as_bytes(), QR_SIZE).into_any_element(),
+        (Some(url), None) => qr_code(url.as_str().as_bytes(), QR_SIZE).into_any_element(),
         (None, None) => div()
             .size(px(QR_SIZE))
             .flex()
@@ -147,26 +147,4 @@ pub(crate) fn qr_code_colored(data: &[u8], side: f32, color: gpui_kit::Hsla) -> 
         },
     )
     .size(px(side))
-}
-/// Asks the phone to send message history, as Desktop's link QR does
-/// (`capabilities=backup5`, "link and sync").
-fn with_history(url: &str) -> String {
-    if url.contains("capabilities=") {
-        url.to_owned()
-    } else {
-        format!("{url}&capabilities=backup5")
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_qr_asks_for_message_history() {
-        let url = "sgnl://linkdevice?uuid=abc&pub_key=xyz";
-        assert_eq!(with_history(url), "sgnl://linkdevice?uuid=abc&pub_key=xyz&capabilities=backup5");
-        assert_eq!(with_history(&with_history(url)), with_history(url));
-    }
 }

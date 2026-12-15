@@ -23,6 +23,16 @@ use signal_store::{
     LinkPreview, NewMessage, Quote, Reaction, RemoteAttachment,
 };
 
+/// Asks the phone to send message history, as Desktop's link QR does
+/// (`capabilities=backup5`, "link and sync"). The link library's URL
+/// doesn't, and without it the phone never offers the transfer.
+pub(crate) fn with_history(mut url: url::Url) -> url::Url {
+    if !url.query_pairs().any(|(name, _)| name == "capabilities") {
+        url.query_pairs_mut().append_pair("capabilities", "backup5");
+    }
+    url
+}
+
 /// What the phone did with the history transfer.
 pub(crate) enum Archive {
     /// Uploaded: where to download it.
@@ -1472,6 +1482,13 @@ mod tests {
     use super::*;
 
     const ACI: Aci = Aci::from_uuid_bytes([0x11; 16]);
+
+    #[test]
+    fn the_link_asks_for_message_history() {
+        let url = url::Url::parse("sgnl://linkdevice?uuid=abc&pub_key=xyz").unwrap();
+        assert_eq!(with_history(url.clone()).as_str(), "sgnl://linkdevice?uuid=abc&pub_key=xyz&capabilities=backup5");
+        assert_eq!(with_history(with_history(url.clone())), with_history(url));
+    }
 
     #[test]
     fn decrypts_libsignals_encrypted_sample() {

@@ -1270,7 +1270,7 @@ impl Actor {
             ),
             async move {
                 if let Ok(url) = url_rx.await {
-                    this.emit(Event::LinkUrl(url));
+                    this.emit(Event::LinkUrl(crate::history::with_history(url)));
                 }
             },
         )
