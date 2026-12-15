@@ -23,17 +23,9 @@ const HOUR: u32 = 60 * MINUTE;
 const DAY: u32 = 24 * HOUR;
 const WEEK: u32 = 7 * DAY;
 
-/// "Off", "4 weeks", "1 day", "30 seconds": the largest whole unit, as
-/// Desktop labels its timer choices.
-pub fn format_timer_long(seconds: u32) -> String {
-    if seconds == 0 {
-        return "Off".into();
-    }
-    let (n, unit) = UNITS.iter().rev().map(|(size, unit)| (seconds / size, *unit)).find(|(n, _)| *n > 0).unwrap_or((seconds, "second"));
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
-}
+pub use signal_backend::notice_text::format_timer_long;
 
-const UNITS: [(u32, &str); 5] = [(1, "second"), (MINUTE, "minute"), (HOUR, "hour"), (DAY, "day"), (WEEK, "week")];
+use signal_backend::notice_text::TIMER_UNITS as UNITS;
 /// Desktop's custom-time ranges per unit (the upper bound is exclusive).
 const UNIT_RANGES: [(u32, u32); 5] = [(1, 60), (1, 60), (1, 24), (1, 7), (1, 5)];
 

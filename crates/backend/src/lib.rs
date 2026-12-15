@@ -38,6 +38,7 @@ pub mod deletes;
 pub mod edits;
 pub mod forwards;
 pub mod long_text;
+pub mod notice_text;
 pub mod release_notes;
 pub mod megaphones;
 pub mod remote_config;
