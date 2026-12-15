@@ -184,8 +184,8 @@ impl FrameSlot {
     }
 
     /// Stores an RGBA frame as BGRA, mirrored if asked (the self-view is,
-    /// as in every calling app).
-    fn put_rgba(&self, width: u32, height: u32, rgba: &[u8], mirror: bool) {
+    /// as in every calling app). Public for the demo's test pattern.
+    pub fn put_rgba(&self, width: u32, height: u32, rgba: &[u8], mirror: bool) {
         let bgra = rgba_to_bgra(width as usize, height as usize, rgba, mirror);
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut frame) = self.frame.lock() {

@@ -1,0 +1,40 @@
+[package]
+name = "vernam-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Vernam in a terminal: chats, pictures and video calls"
+
+[[bin]]
+name = "vernam-tui"
+path = "src/main.rs"
+
+[dependencies]
+signal-hook = "0.3"
+signal-backend.workspace = true
+signal-store.workspace = true
+signal-profile.workspace = true
+signal-emoji.workspace = true
+
+anyhow.workspace = true
+chrono.workspace = true
+futures.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender = "0.2"
+directories = "6"
+ratatui = "0.30"
+# Pictures in chats, in whatever the terminal draws them with (kitty's
+# graphics, iTerm2's, sixels, or half blocks). Without chafa, a C library.
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# The linking screen's QR code.
+qrcode = { version = "0.14", default-features = false }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json.workspace = true

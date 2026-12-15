@@ -6,3 +6,15 @@ protoc = "36.2"
 [tasks.bundle]
 description = "Build release and wrap it in target/release/Vernam.app"
 run = ["cargo build --release", "scripts/bundle.sh"]
+
+[tasks.tui]
+description = "Run the terminal app, linked as a device of its own (pass --shared for the app's account)"
+run = "cargo run -p vernam-tui --release --"
+
+[tasks.tui-demo]
+description = "Run the terminal app on the demo, in target/tui-demo; never connects to Signal"
+run = "cargo run -p vernam-tui -- --demo --data-dir target/tui-demo"
+
+[tasks.tui-build]
+description = "Build the terminal app in release, as target/release/vernam-tui"
+run = "cargo build -p vernam-tui --release"

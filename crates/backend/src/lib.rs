@@ -1513,7 +1513,7 @@ impl Backend {
                 let local = tokio::task::LocalSet::new();
                 remote_config::install(config_cell);
                 if config.demo {
-                    runtime.block_on(local.run_until(demo::run(db, config.data_dir.clone(), command_rx, event_tx)));
+                    runtime.block_on(local.run_until(demo::run(db, config.data_dir.clone(), video, command_rx, event_tx)));
                 } else {
                     runtime.block_on(local.run_until(actor::run(config, db, video, command_rx, event_tx)));
                 }

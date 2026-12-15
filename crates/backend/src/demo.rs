@@ -959,7 +959,68 @@ const DEMO_REMOTE_CONFIG: &[(&str, &str)] = &[
     ("desktop.privateReply.send.prod", "8.30.0"),
 ];
 
-pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
+/// Size and rate of the demo call's test pattern.
+const PATTERN_SIZE: (u32, u32) = (640, 360);
+const PATTERN_FPS: u64 = 30;
+
+/// Draws a moving test pattern as both cameras of the demo's video call,
+/// while `ongoing` says it lasts, so the call screens show video without a
+/// camera or a real call.
+async fn play_test_pattern(video: &crate::CallVideo, ongoing: impl Fn() -> bool) {
+    let (width, height) = PATTERN_SIZE;
+    let mut tick = tokio::time::interval(Duration::from_millis(1000 / PATTERN_FPS));
+    // Frames that run late (a debug build draws them slowly) are skipped,
+    // not caught up on in a burst that holds up the demo's commands.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut frame = 0u32;
+    loop {
+        tick.tick().await;
+        // After the wait: a hang-up during it has cleared the slots, and a
+        // frame put after that would show in the next call.
+        if !ongoing() {
+            return;
+        }
+        video.remote.put_rgba(width, height, &test_pattern(width, height, frame, false), false);
+        video.local.put_rgba(width / 2, height / 2, &test_pattern(width / 2, height / 2, frame, true), true);
+        frame = frame.wrapping_add(1);
+    }
+}
+
+/// One frame of the test pattern, RGBA: a diagonal gradient whose colors
+/// drift with time, and a white square bouncing across it (a blue-green
+/// one for our own camera).
+fn test_pattern(width: u32, height: u32, frame: u32, ours: bool) -> Vec<u8> {
+    let side = height / 4;
+    let bounce = |range: u32, speed: u32| {
+        let span = range.saturating_sub(side).max(1);
+        let at = frame.wrapping_mul(speed) % (2 * span);
+        if at < span { at } else { 2 * span - at }
+    };
+    let (box_x, box_y) = (bounce(width, 5), bounce(height, 3));
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let inside = (box_x..box_x + side).contains(&x) && (box_y..box_y + side).contains(&y);
+            let pixel = if inside {
+                if ours { [64, 224, 208, 255] } else { [255, 255, 255, 255] }
+            } else {
+                let shade = ((x + y + frame * 4) % 512) as i32;
+                let wave = (255 - (shade - 255).abs()) as u8;
+                [wave, (x * 255 / width) as u8, (y * 255 / height) as u8, 255]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    rgba
+}
+
+pub(crate) async fn run(
+    db: AppDb,
+    data_dir: PathBuf,
+    call_video: crate::CallVideo,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<Event>,
+) {
     let emit = |e: Event| {
         let _ = events.unbounded_send(e);
     };
@@ -1027,6 +1088,7 @@ pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::Unboun
                     None => None,
                 };
                 let group = conversation.as_group().is_some() || link.is_some();
+                let video_call = video;
                 let update = crate::CallUpdate {
                     conversation,
                     status: if group { crate::CallStatus::Connecting } else { crate::CallStatus::Calling },
@@ -1056,7 +1118,7 @@ pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::Unboun
                 let started = next_sent_at();
                 *call.borrow_mut() = Some((update.clone(), started, false));
                 emit(Event::Call(Some(update)));
-                let (call, events) = (call.clone(), events.clone());
+                let (call, events, call_video) = (call.clone(), events.clone(), call_video.clone());
                 tokio::task::spawn_local(async move {
                     // A group's call has no one to ring: it connects.
                     let steps: &[(u64, crate::CallStatus)] = if group {
@@ -1079,9 +1141,15 @@ pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::Unboun
                         };
                         let _ = events.unbounded_send(Event::Call(Some(update.clone())));
                     }
+                    // A 1:1 video call's cameras, drawn: theirs and ours.
+                    if video_call && !group {
+                        play_test_pattern(&call_video, || call.borrow().as_ref().is_some_and(|(_, at, _)| *at == started)).await;
+                    }
                 });
             }
             Command::HangUp | Command::DeclineCall => {
+                call_video.remote.clear();
+                call_video.local.clear();
                 let Some((update, started, connected)) = call.borrow_mut().take() else { continue };
                 // A call link's call goes in the call history.
                 if let Some(room_id) = update.conversation.as_call_link() {
@@ -2378,6 +2446,8 @@ pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::Unboun
                     emit(Event::ConversationsChanged);
                 }
             }
+            // As the backend answers it while waiting on the phone.
+            Command::SkipHistory => emit(Event::History(crate::HistoryProgress::Skipped)),
             Command::ClearCallHistory => {
                 if let Ok(Some(call)) = db.latest_call(None).await {
                     let target = signal_store::CallTarget { conversation: Some(call.conversation), call_id: call.call_id, timestamp: call.sent_at };
@@ -2486,7 +2556,6 @@ pub(crate) async fn run(db: AppDb, data_dir: PathBuf, mut commands: mpsc::Unboun
             | Command::FetchLongText { .. }
             | Command::Unlink
             | Command::Stop
-            | Command::SkipHistory
             | Command::RefreshRemoteConfig
             | Command::Resumed => {}
         }
