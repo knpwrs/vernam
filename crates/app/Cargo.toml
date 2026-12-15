@@ -17,6 +17,7 @@ signal-backend.workspace = true
 signal-sandbox.workspace = true
 signal-emoji.workspace = true
 signal-store.workspace = true
+signal-profile.workspace = true
 gpui-kit.workspace = true
 
 anyhow.workspace = true
@@ -59,7 +60,6 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3"
 # Notifications (UserNotifications), with an inline reply field.
 objc2 = "0.6"
 objc2-foundation = "0.3"

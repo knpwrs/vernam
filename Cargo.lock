@@ -9767,11 +9767,11 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "resvg 0.45.1",
- "security-framework",
  "serde",
  "serde_json",
  "signal-backend",
  "signal-emoji",
+ "signal-profile",
  "signal-sandbox",
  "signal-store",
  "tempfile",
@@ -9795,6 +9795,22 @@ checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "signal-profile"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "hex",
+ "rand 0.9.5",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

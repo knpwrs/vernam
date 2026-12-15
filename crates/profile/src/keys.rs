@@ -2,7 +2,8 @@
 //!
 //! Signal Desktop generates a random SQLCipher key and protects it with the
 //! OS credential store (Electron `safeStorage`). We do the same: a random
-//! 256-bit key lives in the macOS Keychain, one item per account. Elsewhere
+//! 256-bit key lives in the macOS Keychain, one item per account (the
+//! terminal app's own account has a service of its own). Elsewhere
 //! it falls back to a `0600` key file next to the databases.
 
 use std::path::Path;
@@ -22,6 +23,8 @@ const ACCOUNT: &str = "database-key";
 /// Which account's key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyItem {
+    /// Its Keychain item's service.
+    service: &'static str,
     /// Its Keychain item's account name.
     account: String,
     /// The account the app had before there were several: its key may
@@ -32,12 +35,19 @@ pub struct KeyItem {
 impl KeyItem {
     /// The key of the account the app had before there were several.
     pub fn legacy() -> Self {
-        Self { account: ACCOUNT.into(), legacy: true }
+        Self { service: SERVICE, account: ACCOUNT.into(), legacy: true }
     }
 
     /// The key of the account with this id.
     pub fn account(id: &str) -> Self {
-        Self { account: format!("{ACCOUNT}.{id}"), legacy: false }
+        Self { service: SERVICE, account: format!("{ACCOUNT}.{id}"), legacy: false }
+    }
+
+    /// The one key of another app's data, kept in a Keychain service of its
+    /// own (the terminal app's `vernam-tui`), so it never takes one of the
+    /// GUI's keys or gives up its own to it.
+    pub fn of_service(service: &'static str) -> Self {
+        Self { service, account: ACCOUNT.into(), legacy: false }
     }
 }
 
@@ -101,7 +111,7 @@ pub fn forget(item: &KeyItem, store_kind: KeyStore) {
 
 #[cfg(target_os = "macos")]
 fn delete(item: &KeyItem) {
-    match security_framework::passwords::delete_generic_password(SERVICE, &item.account) {
+    match security_framework::passwords::delete_generic_password(item.service, &item.account) {
         Ok(()) => {}
         // errSecItemNotFound
         Err(e) if e.code() == -25300 => {}
@@ -117,7 +127,7 @@ fn delete(_item: &KeyItem) {}
 pub fn keep(data_dir: &Path, item: &KeyItem, loaded: &Loaded) -> Result<()> {
     if let Some(service) = loaded.copy_from {
         store(data_dir, item, &loaded.key)?;
-        tracing::info!("copied the database key from the Keychain item {service:?} to {SERVICE:?}");
+        tracing::info!("copied the database key from the Keychain item {service:?} to {:?}", item.service);
     }
     Ok(())
 }
@@ -139,7 +149,7 @@ fn decode(hex_key: &[u8]) -> Result<[u8; 32]> {
 #[cfg(target_os = "macos")]
 fn load(_data_dir: &Path, item: &KeyItem, moved_from: Option<&'static Former>) -> Result<Option<Loaded>> {
     if !item.legacy {
-        return Ok(load_service(SERVICE, &item.account)?.map(|key| Loaded { key, copy_from: None }));
+        return Ok(load_service(item.service, &item.account)?.map(|key| Loaded { key, copy_from: None }));
     }
     let found = find(moved_from, |service| load_service(service, ACCOUNT))?;
     Ok(found.map(|(service, key)| Loaded { key, copy_from: (service != SERVICE).then_some(service) }))
@@ -177,7 +187,7 @@ fn load_service(service: &str, account: &str) -> Result<Option<[u8; 32]>> {
 
 #[cfg(target_os = "macos")]
 fn store(_data_dir: &Path, item: &KeyItem, key: &[u8; 32]) -> Result<()> {
-    security_framework::passwords::set_generic_password(SERVICE, &item.account, hex::encode(key).as_bytes())
+    security_framework::passwords::set_generic_password(item.service, &item.account, hex::encode(key).as_bytes())
         .context("storing database key in the Keychain")
 }
 

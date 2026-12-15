@@ -1,0 +1,24 @@
+[package]
+name = "signal-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Account data directories and database keys, shared by Vernam's GUI and terminal app"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+directories = "6"
+hex = "0.4"
+rand = "0.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[dev-dependencies]
+tempfile = "3"

@@ -12,7 +12,6 @@ mod fonts;
 mod former_name;
 mod formatting;
 mod image_cache;
-mod keys;
 mod login_item;
 mod main_window;
 mod menus;
@@ -42,6 +41,8 @@ mod window_state;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+// Shared with the terminal app.
+use signal_profile::keys;
 use futures::StreamExt as _;
 use gpui_kit::component::Theme;
 use gpui_kit::{App, KeyBinding};
@@ -71,20 +72,11 @@ fn data_dir() -> Result<(PathBuf, keys::KeyStore, former_name::Moved)> {
 
 /// Another Vernam process is running (not this one).
 fn other_vernam_running() -> bool {
-    let Ok(output) = std::process::Command::new("pgrep").args(["-x", "vernam"]).output() else { return false };
-    let me = std::process::id().to_string();
-    String::from_utf8_lossy(&output.stdout).lines().any(|pid| pid.trim() != me)
+    signal_profile::other_process_running("vernam")
 }
 
 fn device_name() -> String {
-    let host = std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    host.unwrap_or_else(|| "Vernam".into())
+    signal_profile::computer_name().unwrap_or_else(|| "Vernam".into())
 }
 
 /// How many days of logs are kept.
@@ -195,7 +187,12 @@ fn main() -> Result<()> {
         refused.set(key_store == keys::KeyStore::System && other_vernam_running());
         refused.get()
     };
-    let registry = accounts::adopt_layout(&data_dir, running).inspect_err(|_| {
+    let registry = accounts::adopt_layout(&data_dir, running).inspect_err(|error| {
+        // The terminal app has the directory: said, not only logged.
+        if error.downcast_ref::<signal_profile::lock::LockError>().is_some_and(|e| matches!(e, signal_profile::lock::LockError::InUse(_))) {
+            former_name::alert("Vernam couldn't open", &format!("{error:#}"));
+            return;
+        }
         if !refused.get() {
             return;
         }
@@ -235,6 +232,9 @@ fn main() -> Result<()> {
             Ok(accounts) => accounts,
             Err(error) => {
                 tracing::error!("failed to open the accounts: {error:#}");
+                // Said, not only logged: the terminal app holding the only
+                // account would otherwise leave the app quitting unexplained.
+                former_name::alert("Vernam couldn't open", &format!("{error:#}"));
                 cx.quit();
                 return;
             }
