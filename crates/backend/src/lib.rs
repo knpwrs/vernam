@@ -15,6 +15,7 @@ mod actor;
 mod demo;
 mod demo_groups;
 pub mod mapping;
+pub mod mentions;
 mod storage;
 mod groups;
 pub mod group_admin;
