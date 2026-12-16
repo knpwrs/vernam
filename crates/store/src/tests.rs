@@ -1176,11 +1176,13 @@ async fn marked_unread_and_blocked_flags() {
     assert!(!db.apply_chat_states(&[state]).await.unwrap());
     let c = db.conversation(&conv("d:a")).await.unwrap().unwrap();
     assert!(c.marked_unread && c.blocked);
+    assert_eq!(db.blocked_people().await.unwrap(), ["a".to_owned()].into());
     // Opening the chat clears "Mark as unread".
     db.mark_read(&conv("d:a")).await.unwrap();
     assert!(!db.conversation(&conv("d:a")).await.unwrap().unwrap().marked_unread);
     db.set_blocked(&conv("d:a"), false).await.unwrap();
     assert!(!db.conversation(&conv("d:a")).await.unwrap().unwrap().blocked);
+    assert!(db.blocked_people().await.unwrap().is_empty());
 }
 
 #[tokio::test]

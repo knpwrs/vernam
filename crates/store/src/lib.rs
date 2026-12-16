@@ -3420,6 +3420,14 @@ impl AppDb {
         Ok(())
     }
 
+    /// The service ids of people we blocked.
+    pub async fn blocked_people(&self) -> Result<std::collections::HashSet<String>> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM conversations WHERE kind = 'direct' AND blocked = 1")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(ids.into_iter().filter_map(|id| ConversationId(id).as_direct().map(str::to_owned)).collect())
+    }
+
     /// Directory entries matching `query` (title words or phone digits) that
     /// have no conversation yet, by title.
     /// Everyone you could add to a group: your 1:1 chats (not blocked) and

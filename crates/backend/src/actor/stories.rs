@@ -514,16 +514,27 @@ impl Actor {
         self.start_story_job(parts, timestamp as u64, StoryJobSync::Reply(Box::new(data)), "reply");
     }
 
-    /// The members of a group to send its story to: everyone but us.
+    /// The members of a group to send its story to: everyone but us and
+    /// those we blocked.
     async fn group_story_members(&self, group: &ConversationId) -> Vec<String> {
         let me = self.self_aci();
-        self.db
-            .conversation(group)
-            .await
-            .ok()
-            .flatten()
-            .map(|g| g.members.into_iter().filter(|m| m != &me).collect())
-            .unwrap_or_default()
+        let members = self.db.conversation(group).await.ok().flatten().map(|g| g.members).unwrap_or_default();
+        self.without_blocked(members.into_iter().filter(|m| m != &me).collect()).await
+    }
+
+    /// Nothing of a story goes to someone we blocked, whom a list can still
+    /// name and a group still hold (Desktop's `sendStory`).
+    async fn without_blocked(&self, mut people: Vec<String>) -> Vec<String> {
+        let blocked = match self.db.blocked_people().await {
+            Ok(blocked) => blocked,
+            // To nobody, rather than to someone blocked.
+            Err(error) => {
+                self.error("can't send the story", error);
+                return Vec::new();
+            }
+        };
+        people.retain(|p| !blocked.contains(p));
+        people
     }
 
     /// The story lists, from Storage Service (and our edits since).
@@ -540,7 +551,8 @@ impl Actor {
     /// Who a story list sends to (Desktop's `sendStoryMessage`): My Story
     /// as a block list goes to all Signal connections (people we have a
     /// chat with or in our contacts) but those it names ("All except…");
-    /// any other list, to the people it names. Never us or the Signal chat.
+    /// any other list, to the people it names. Never us, the Signal chat or
+    /// anyone we blocked.
     async fn list_members(&self, list: &crate::StoryList) -> Vec<String> {
         let me = self.self_aci();
         let mut people: Vec<String> = if list.is_my_story() && list.block_list {
@@ -558,7 +570,7 @@ impl Actor {
         people.retain(|p| p != &me && !signal_store::is_reserved_aci(p));
         people.sort();
         people.dedup();
-        people
+        self.without_blocked(people).await
     }
 
     /// Desktop's `sendStoryMessage`: the photo or video uploaded once; the
