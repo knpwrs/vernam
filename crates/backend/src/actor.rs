@@ -249,7 +249,8 @@ enum Outbound {
     /// A group update to someone outside the group's members: an invitee,
     /// or someone just removed (Desktop's `includePendingMembers` and
     /// `extraConversationsForSend`). Sent as it is, not as a 1:1 message.
-    GroupUpdateTo { recipient: String, body: ContentBody, timestamp: u64 },
+    /// `outside`: without our profile key, as they aren't invited either.
+    GroupUpdateTo { recipient: String, body: ContentBody, timestamp: u64, outside: bool },
     /// A story (or group story reply) to one recipient, part of `job`.
     Story { recipient: String, body: ContentBody, timestamp: u64, job: u64 },
     /// A story to many at once with our sender key for `target` (a group's
@@ -2434,7 +2435,11 @@ impl Actor {
         // Those invited, before or after the change, hear of it too.
         let me = self.self_aci();
         let group = after.as_ref().unwrap_or(current);
-        let members: HashSet<String> = group.members.iter().map(|m| m.aci.service_id_string()).collect();
+        // Someone just removed or turned down is out even when the group
+        // couldn't be read again.
+        let put_out: HashSet<String> = extra.iter().cloned().collect();
+        let members: HashSet<String> =
+            group.members.iter().map(|m| m.aci.service_id_string()).filter(|sid| !put_out.contains(sid)).collect();
         let mut others: Vec<String> = current
             .members_pending_profile_key
             .iter()
@@ -2448,8 +2453,19 @@ impl Actor {
             .collect();
         others.sort();
         others.dedup();
+        // Those invited still get our profile key with it, whoever is out of
+        // the group doesn't (Desktop's `areAllInGroup`, commit fc51588a;
+        // there, one recipient outside leaves it out for all of them).
+        let invited: HashSet<String> = group
+            .members_pending_profile_key
+            .iter()
+            .map(|p| p.address.service_id_string())
+            .filter(|sid| !put_out.contains(sid))
+            .collect();
         if let Some(group) = after {
             self.save_full_group(key, group).await;
+        } else if !put_out.is_empty() {
+            self.take_out_of_group(key, &put_out).await;
         }
         self.titled.borrow_mut().remove(conversation);
         self.ensure_title(conversation).await;
@@ -2461,10 +2477,23 @@ impl Actor {
             ..Default::default()
         };
         for recipient in others {
-            self.enqueue(Outbound::GroupUpdateTo { recipient, body: data.clone().into(), timestamp: timestamp as u64 });
+            let outside = !invited.contains(&recipient);
+            self.enqueue(Outbound::GroupUpdateTo { recipient, body: data.clone().into(), timestamp: timestamp as u64, outside });
         }
         self.enqueue(Outbound::Send { conversation: conversation.clone(), body: data.into(), timestamp: timestamp as u64, message: None });
         Ok(())
+    }
+
+    /// Drops people from presage's copy of a group, which the group sends
+    /// (with our profile key) go by.
+    async fn take_out_of_group(&self, key: [u8; 32], people: &HashSet<String>) {
+        use presage::store::ContentsStore as _;
+        let store = self.store.clone();
+        let Some(mut group) = store.group(key).await.ok().flatten() else { return };
+        group.members.retain(|m| !people.contains(&m.aci.service_id_string()));
+        if let Err(error) = store.save_group(key, group).await {
+            warn!(%error, "failed to take someone out of a group's stored members");
+        }
     }
 
     /// A group change (ours or someone else's): notices for what changed,
@@ -5332,9 +5361,14 @@ impl Actor {
                         warn!(%error, what, "failed to send");
                     }
                 }
-                Outbound::GroupUpdateTo { recipient, body, timestamp } => {
+                Outbound::GroupUpdateTo { recipient, body, timestamp, outside } => {
                     let Some(to) = ServiceId::parse_from_service_id_string(&recipient) else { continue };
-                    if let Err(error) = manager.send_message(to, body, timestamp).await {
+                    let sent = if outside {
+                        manager.send_message_without_profile_key(to, body, timestamp).await
+                    } else {
+                        manager.send_message(to, body, timestamp).await
+                    };
+                    if let Err(error) = sent {
                         warn!(%error, "failed to send a group update to someone outside the group");
                     }
                 }

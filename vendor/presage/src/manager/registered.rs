@@ -1237,6 +1237,30 @@ impl<S: Store> Manager<S, Registered> {
         message: impl Into<ContentBody>,
         timestamp: u64,
     ) -> Result<(), Error<S::Error>> {
+        self.send_message_inner(recipient, message, timestamp, true)
+            .await
+    }
+
+    /// signal-gpui: [`Self::send_message`] without our profile key, for a
+    /// group update that goes to someone outside the group (Desktop commit
+    /// fc51588a).
+    pub async fn send_message_without_profile_key(
+        &mut self,
+        recipient: impl Into<ServiceId>,
+        message: impl Into<ContentBody>,
+        timestamp: u64,
+    ) -> Result<(), Error<S::Error>> {
+        self.send_message_inner(recipient, message, timestamp, false)
+            .await
+    }
+
+    async fn send_message_inner(
+        &mut self,
+        recipient: impl Into<ServiceId>,
+        message: impl Into<ContentBody>,
+        timestamp: u64,
+        with_profile_key: bool,
+    ) -> Result<(), Error<S::Error>> {
         let mut sender = self.new_message_sender().await?;
         let recipient = recipient.into();
 
@@ -1266,9 +1290,11 @@ impl<S: Store> Manager<S, Registered> {
 
         // we need to put our profile key in DataMessage
         if let ContentBody::DataMessage(message) = &mut content_body {
-            message
-                .profile_key
-                .get_or_insert(self.state.data.profile_key().get_bytes().to_vec());
+            if with_profile_key {
+                message
+                    .profile_key
+                    .get_or_insert(self.state.data.profile_key().get_bytes().to_vec());
+            }
             // signal-gpui: keep a version the caller asked for (polls,
             // view-once) rather than overwriting it with 0.
             message.required_protocol_version.get_or_insert(0);

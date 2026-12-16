@@ -102,6 +102,9 @@ Changes:
   unset. Upstream always wrote 0 over it.
 - `src/manager/registered.rs`, `src/manager/confirmation.rs`: the device's
   capabilities include `replyPrivately`, as Desktop's since commit 0a01c0b.
+- `src/manager/registered.rs`: `Manager::send_message_without_profile_key`
+  sends a group update to someone outside the group without our profile key
+  (Desktop commit fc51588a). `send_message` behaves as before.
 
 ## libsignal-service
 
