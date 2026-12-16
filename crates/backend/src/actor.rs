@@ -1491,7 +1491,12 @@ impl Actor {
                 }
                 if let Some((key, change, at)) = mapping::group_change_of(&content) {
                     let _phase = self.phase("group change");
-                    self.apply_group_change(key, &change, at).await;
+                    if crate::groups::signed_by_server(&crate::groups::server_params(manager), key, &change) {
+                        self.apply_group_change(key, &change, at).await;
+                    } else {
+                        // The revision below still fetches the group anew.
+                        warn!("ignoring a group change the group server didn't sign");
+                    }
                 }
                 // A newer revision can come without the change itself (the
                 // field is optional). presage has fetched the group again by

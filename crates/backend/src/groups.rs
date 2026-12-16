@@ -45,6 +45,27 @@ fn credential_for(json: &serde_json::Value, day: u64) -> Option<&str> {
         .as_str()
 }
 
+/// Whether Signal's group server signed `change` (an encoded
+/// `GroupChange`), as Desktop's `updateGroupViaSingleChange` checks a
+/// change that came from another member. Anyone who was ever in the group
+/// has its key and could write one, so the signed actions must also name
+/// this group (Desktop's `getGroupUpdates`): the server signs changes to any
+/// group, such as one a member made for the purpose and ended.
+pub(crate) fn signed_by_server(params: &ServerPublicParams, master_key: [u8; 32], change: &[u8]) -> bool {
+    let Ok(change) = proto::GroupChange::decode(change) else { return false };
+    let Ok(signature) = <[u8; 64]>::try_from(change.server_signature.as_slice()) else { return false };
+    if params.verify_signature(&change.actions, signature).is_err() {
+        return false;
+    }
+    let group = GroupSecretParams::derive_from_master_key(GroupMasterKey::new(master_key)).get_group_identifier();
+    proto::group_change::Actions::decode(change.actions.as_slice()).is_ok_and(|actions| actions.group_id == group)
+}
+
+/// The group server's public keys, for [`signed_by_server`].
+pub(crate) fn server_params(manager: &SignalManager) -> ServerPublicParams {
+    ServiceConfiguration::from(manager.registration_data().signal_servers).zkgroup_server_public_params
+}
+
 /// An authenticated connection to one group.
 pub(crate) struct GroupSession {
     service: PushService,
@@ -452,6 +473,35 @@ fn uuid_of(aci: Aci) -> presage::libsignal_service::prelude::Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_servers_changes_count() {
+        use zkgroup::ServerSecretParams;
+        let secret = ServerSecretParams::generate([1; 32]);
+        let params = secret.get_public_params();
+        const KEY: [u8; 32] = [7; 32];
+        let group_id = |key| GroupSecretParams::derive_from_master_key(GroupMasterKey::new(key)).get_group_identifier().to_vec();
+        let actions = proto::group_change::Actions { group_id: group_id(KEY), version: 4, ..Default::default() }.encode_to_vec();
+        let signed_by_server = |params: &ServerPublicParams, change: &[u8]| signed_by_server(params, KEY, change);
+        let signature = |by: &ServerSecretParams| by.sign([2; 32], &actions).to_vec();
+        let change = |actions: &[u8], server_signature: Vec<u8>| {
+            proto::GroupChange { actions: actions.to_vec(), server_signature, change_epoch: 1 }.encode_to_vec()
+        };
+        assert!(signed_by_server(&params, &change(&actions, signature(&secret))));
+        // Written by a member, changed on the way, or signed by someone else.
+        assert!(!signed_by_server(&params, &change(&actions, Vec::new())));
+        assert!(!signed_by_server(&params, &change(&actions, vec![0; 64])));
+        let other = proto::group_change::Actions { version: 5, ..Default::default() }.encode_to_vec();
+        assert!(!signed_by_server(&params, &change(&other, signature(&secret))));
+        assert!(!signed_by_server(&params, &change(&actions, signature(&ServerSecretParams::generate([9; 32])))));
+        assert!(!signed_by_server(&params, b"not a change"));
+        // Signed, but for another group, or for one it doesn't name.
+        for id in [group_id([8; 32]), Vec::new()] {
+            let actions = proto::group_change::Actions { group_id: id, version: 4, ..Default::default() }.encode_to_vec();
+            let signature = secret.sign([2; 32], &actions).to_vec();
+            assert!(!signed_by_server(&params, &change(&actions, signature)));
+        }
+    }
 
     #[test]
     fn credentials_are_per_utc_day() {
