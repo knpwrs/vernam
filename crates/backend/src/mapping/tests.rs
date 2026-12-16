@@ -161,6 +161,8 @@ fn sticker_uses_emoji_body() {
     let dm = DataMessage {
         timestamp: Some(1),
         sticker: Some(data_message::Sticker {
+            pack_id: Some(vec![1; 16]),
+            pack_key: Some(vec![2; 32]),
             emoji: Some("🐱".into()),
             data: Some(AttachmentPointer { content_type: Some("image/webp".into()), ..Default::default() }),
             ..Default::default()
@@ -1826,6 +1828,29 @@ fn gift_badges_read_their_receipt() {
         ..Default::default()
     };
     assert!(map_content(&content(ALICE, junk), &ctx()).is_empty());
+}
+
+#[test]
+fn stickers_with_a_bad_pack_are_dropped() {
+    let sticker = |id: Option<usize>, key: Option<usize>, body: Option<&str>| DataMessage {
+        timestamp: Some(100),
+        body: body.map(Into::into),
+        sticker: Some(data_message::Sticker {
+            pack_id: id.map(|n| vec![1; n]),
+            pack_key: key.map(|n| vec![2; n]),
+            sticker_id: Some(3),
+            emoji: Some("🌱".into()),
+            data: Some(AttachmentPointer { content_type: Some("image/webp".into()), ..Default::default() }),
+        }),
+        ..Default::default()
+    };
+    for (id, key) in [(Some(15), Some(32)), (Some(16), Some(31)), (None, Some(32)), (Some(16), None)] {
+        assert!(map_content(&content(ALICE, sticker(id, key, None)), &ctx()).is_empty(), "{id:?} {key:?}");
+    }
+    // Its text stays.
+    let actions = map_content(&content(ALICE, sticker(None, None, Some("hi"))), &ctx());
+    let [Action::Insert { message, sticker_pack: None, .. }] = actions.as_slice() else { panic!("{actions:?}") };
+    assert!(message.body == "hi" && message.attachments.is_empty());
 }
 
 #[test]

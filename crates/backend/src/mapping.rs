@@ -1253,13 +1253,21 @@ pub fn pointer_from_remote(meta: &AttachmentMeta) -> Option<AttachmentPointer> {
     })
 }
 
+/// A message's sticker, if its pack's id and key are the right lengths.
+/// Any other is dropped, with the message if there's nothing else in it
+/// (Desktop's `processSticker`, commit 51f8837a).
+fn valid_sticker(dm: &DataMessage) -> Option<&data_message::Sticker> {
+    let length = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, Vec::len);
+    dm.sticker.as_ref().filter(|s| length(&s.pack_id) == 16 && length(&s.pack_key) == 32)
+}
+
 /// Body text for a data message: its text, or a sticker's emoji or a
 /// poll's question.
 fn body_text(dm: &DataMessage) -> String {
     if let Some(body) = dm.body.as_deref().filter(|b| !b.is_empty()) {
         return body.to_owned();
     }
-    if let Some(sticker) = &dm.sticker {
+    if let Some(sticker) = valid_sticker(dm) {
         return sticker.emoji.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "Sticker".into());
     }
     if let Some(poll) = &dm.poll_create {
@@ -1438,13 +1446,9 @@ fn map_data_message(dm: &DataMessage, origin: Origin, ts: i64, ctx: &MapContext)
         Some(poll) => poll.question.clone(),
         None => body_text(dm),
     };
-    let sticker = dm.sticker.as_ref().and_then(|s| s.data.clone()).filter(|_| dm.body.is_none() && view_once.is_none());
+    let sticker = valid_sticker(dm).and_then(|s| s.data.clone()).filter(|_| dm.body.is_none() && view_once.is_none());
     let is_sticker = sticker.is_some();
-    let sticker_pack = dm
-        .sticker
-        .as_ref()
-        .filter(|_| is_sticker)
-        .and_then(|s| Some((s.pack_id.clone().filter(|i| i.len() == 16)?, s.pack_key.clone().filter(|k| k.len() == 32)?)));
+    let sticker_pack = valid_sticker(dm).filter(|_| is_sticker).and_then(|s| Some((s.pack_id.clone()?, s.pack_key.clone()?)));
     let pointers: Vec<AttachmentPointer> =
         if erased { Vec::new() } else { normal_attachments(dm).cloned().chain(sticker).collect() };
     // A poll's body is its question, never a long text.
@@ -1703,7 +1707,7 @@ pub fn valid_view_once(dm: &DataMessage) -> bool {
         && long_text_of(dm).is_none()
         && can_view_once(only.content_type.as_deref().unwrap_or_default())
         && dm.quote.is_none()
-        && dm.sticker.is_none()
+        && valid_sticker(dm).is_none()
         && dm.contact.is_empty()
         && dm.preview.is_empty()
 }
