@@ -3228,6 +3228,7 @@ impl App {
     }
 
     fn accept_call(&mut self, video: bool) {
+        self.voice.keep_recording();
         self.call_audio = true;
         self.call_video = video;
         self.call_shown = true;

@@ -1775,6 +1775,16 @@ fn voice_messages_record_and_send() {
 }
 
 #[test]
+fn answering_a_call_keeps_the_recording_to_send() {
+    let mut demo = Demo::start();
+    demo.open_loaded("Leo Martin");
+    let (mic, path) = start_recording(&mut demo);
+    demo.app.voice.keep_recording();
+    assert!(mic.stopped.get() && path.exists() && !demo.app.voice.recording_live());
+    demo.until_shown("■ Voice message 0:00");
+}
+
+#[test]
 fn an_hour_stops_the_recording() {
     let mut demo = Demo::start();
     demo.open_loaded("Leo Martin");

@@ -124,6 +124,14 @@ impl Voice {
         self.playing.as_ref().is_some_and(Playing::is_playing) || self.recording.as_ref().is_some_and(|(_, r)| !r.stopped)
     }
 
+    /// Stops whatever records and keeps it in its chat to send: answering a
+    /// call needs the microphone (Desktop's `acceptCall`, commit 1921b18e).
+    pub fn keep_recording(&mut self) {
+        if let Some((_, recording)) = self.recording.as_mut().filter(|(_, r)| !r.stopped) {
+            recording.stop();
+        }
+    }
+
     /// A voice message records (not a stopped one waiting): no call starts
     /// meanwhile (the GUI's `recording_voice`, Desktop's `startCallingLobby`).
     pub fn recording_live(&self) -> bool {

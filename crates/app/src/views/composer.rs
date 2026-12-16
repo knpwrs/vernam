@@ -356,6 +356,12 @@ impl Composer {
                     this.save_draft_recording(cx);
                 }
             }),
+            // Answering a call needs the microphone (`keep_recordings`).
+            cx.observe_global::<crate::state::VoiceRecordings>(|this, cx| {
+                if this.recording.as_ref().is_some_and(|r| crate::state::keep_recording(&r.path, cx)) {
+                    this.save_draft_recording(cx);
+                }
+            }),
             // Enter that sends is taken before the input sees it (the
             // `Enter` capture in `render`).
             cx.subscribe_in(&input, window, |this, _, event: &RichInputEvent, window, cx| match event {
@@ -3757,6 +3763,19 @@ mod tests {
         assert!(mic.stopped.get(), "the microphone is let go");
         assert!(cx.update(|_, cx| f.composer.read(cx).voice_draft.is_some()), "kept as a draft");
         assert!(!cx.update(|_, cx| crate::state::recording_voice(cx)), "the other account can call");
+    }
+
+    #[gpui_kit::test]
+    fn answering_a_call_keeps_the_recording_as_a_draft(cx: &mut TestAppContext) {
+        let f = mount(cx);
+        let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+        let mic = start_fake_recording(&f, &mut cx);
+        let state = cx.update(|_, cx| f.composer.read(cx).state.clone());
+        state.update(&mut cx, |s, cx| s.accept_call(false, cx));
+        cx.run_until_parked();
+        assert!(mic.stopped.get(), "the call has the microphone");
+        assert!(cx.update(|_, cx| f.composer.read(cx).voice_draft.is_some()), "kept as a draft");
+        assert!(!cx.update(|_, cx| crate::state::recording_voice(cx)));
     }
 
     #[gpui_kit::test]

@@ -82,24 +82,44 @@ const PENDING_PREF_TIMEOUT: Duration = Duration::from_secs(30);
 /// so the shown account's recording holds every account's calls (an
 /// account that's hidden keeps its recording as a draft instead).
 #[derive(Default)]
-pub struct VoiceRecordings(std::collections::HashSet<std::path::PathBuf>);
+pub struct VoiceRecordings {
+    recording: std::collections::HashSet<std::path::PathBuf>,
+    /// Those to stop and keep as drafts ([`keep_recordings`]).
+    to_keep: std::collections::HashSet<std::path::PathBuf>,
+}
 
 impl gpui_kit::Global for VoiceRecordings {}
 
 /// Notes that the recording at `path` started or ended (or became a
 /// draft); noting either twice changes nothing.
 pub fn note_recording(path: &std::path::Path, recording: bool, cx: &mut gpui_kit::App) {
-    let recordings = &mut cx.default_global::<VoiceRecordings>().0;
+    let recordings = cx.default_global::<VoiceRecordings>();
     if recording {
-        recordings.insert(path.to_owned());
+        recordings.recording.insert(path.to_owned());
     } else {
-        recordings.remove(path);
+        recordings.recording.remove(path);
+        recordings.to_keep.remove(path);
     }
+}
+
+/// Stops whatever records, in any account, and keeps it as a draft in its
+/// own chat: we're answering a call (Desktop's `acceptCall`, which keeps the
+/// open chat's, commit 1921b18e). The composers do it, watching the global.
+pub fn keep_recordings(cx: &mut gpui_kit::App) {
+    if recording_voice(cx) {
+        let recordings = cx.default_global::<VoiceRecordings>();
+        recordings.to_keep = recordings.recording.clone();
+    }
+}
+
+/// Whether the recording at `path` is to stop and become a draft.
+pub fn keep_recording(path: &std::path::Path, cx: &gpui_kit::App) -> bool {
+    cx.try_global::<VoiceRecordings>().is_some_and(|recordings| recordings.to_keep.contains(path))
 }
 
 /// Whether a voice message records in any account.
 pub fn recording_voice(cx: &gpui_kit::App) -> bool {
-    cx.try_global::<VoiceRecordings>().is_some_and(|recordings| !recordings.0.is_empty())
+    cx.try_global::<VoiceRecordings>().is_some_and(|recordings| !recordings.recording.is_empty())
 }
 
 /// Desktop's lobby: the camera preview and toggles before a call starts.
@@ -3417,6 +3437,7 @@ impl AppState {
 
     /// Answers, with the camera on (`video`) or not.
     pub fn accept_call(&mut self, video: bool, cx: &mut Context<Self>) {
+        keep_recordings(cx);
         self.call_audio = true;
         self.call_video = video;
         self.call_minimized = false;
