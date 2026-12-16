@@ -356,6 +356,7 @@ impl Actor {
             attachment: None,
             story: true,
             private_reply: None,
+            not_found: false,
         };
         let message = NewMessage {
             conversation_id: conversation.clone(),

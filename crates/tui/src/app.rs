@@ -1355,7 +1355,12 @@ impl App {
                     // And one newer, while the newest aren't loaded (opened
                     // at a search result): it comes with a newer page.
                     let newer_than_loaded = !chat.at_end && chat.messages.last().is_some_and(|last| key(&message) > key(last));
+                    // What quotes it can be loaded when it isn't.
+                    let quoted = signal_backend::message_actions::original_came(&mut chat.messages, &message);
                     if older_than_loaded || newer_than_loaded {
+                        if quoted {
+                            chat.changed();
+                        }
                         return;
                     }
                     let at = chat.messages.partition_point(|m| key(m) < key(&message));

@@ -1785,6 +1785,38 @@ fn answering_a_call_keeps_the_recording_to_send() {
 }
 
 #[test]
+fn a_quote_says_its_message_is_gone() {
+    let mut demo = Demo::start();
+    demo.open_loaded("Leo Martin");
+    let messages = &mut demo.app.chat.as_mut().unwrap().messages;
+    let message = messages.iter_mut().rev().find(|m| m.notice.is_none() && m.content.is_none() && !m.body.is_empty()).unwrap();
+    message.quote = Some(signal_store::Quote {
+        author: None,
+        author_name: "You".into(),
+        sent_at: 1,
+        text: "what was it".into(),
+        thumbnail: None,
+        attachment: None,
+        story: false,
+        private_reply: None,
+        not_found: true,
+    });
+    demo.app.chat.as_mut().unwrap().version += 1;
+    let screen = demo.draw();
+    assert!(screen.contains("▎ You: what was it") && screen.contains("▎ Original message not found"), "{screen}");
+    // Its message comes after all; one from someone else doesn't count.
+    let messages = &mut demo.app.chat.as_mut().unwrap().messages;
+    let mut came = messages.iter().find(|m| m.body == "Yep, this morning").unwrap().clone();
+    (came.sent_at, came.quote) = (1, None);
+    let theirs = signal_store::Message { direction: signal_store::Direction::Incoming, author: Some("leo".into()), ..came.clone() };
+    assert!(!signal_backend::message_actions::original_came(messages, &theirs));
+    assert!(signal_backend::message_actions::original_came(messages, &came));
+    demo.app.chat.as_mut().unwrap().version += 1;
+    let screen = demo.draw();
+    assert!(screen.contains("▎ You: what was it") && !screen.contains("not found"), "{screen}");
+}
+
+#[test]
 fn an_hour_stops_the_recording() {
     let mut demo = Demo::start();
     demo.open_loaded("Leo Martin");

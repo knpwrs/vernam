@@ -409,7 +409,7 @@ async fn delete_edit_attachments_and_search() {
         sticker_pack: None,
         transcode: false,
     }];
-    m.quote = Some(Quote { author: None, author_name: "You".into(), sent_at: 0, text: "q".into(), thumbnail: None, attachment: None, story: false, private_reply: None });
+    m.quote = Some(Quote { author: None, author_name: "You".into(), sent_at: 0, text: "q".into(), thumbnail: None, attachment: None, story: false, private_reply: None, not_found: false });
     let id = db.insert_message(&m).await.unwrap();
     let id2 = db.insert_message(&incoming("d:b", "b", 2, "Crème brûlée foxes")).await.unwrap();
 
@@ -957,7 +957,7 @@ async fn rename_authors_updates_messages_and_quotes() {
     first.author_name = None;
     let first = db.insert_message(&first).await.unwrap();
     let mut reply = incoming("g:01", "amy", 2, "re");
-    reply.quote = Some(Quote { author: Some("jon".into()), author_name: "jon".into(), sent_at: 1, text: "hi".into(), thumbnail: None, attachment: None, story: false, private_reply: None });
+    reply.quote = Some(Quote { author: Some("jon".into()), author_name: "jon".into(), sent_at: 1, text: "hi".into(), thumbnail: None, attachment: None, story: false, private_reply: None, not_found: false });
     let reply = db.insert_message(&reply).await.unwrap();
 
     let mut authors = db.message_authors().await.unwrap();
@@ -3292,6 +3292,7 @@ async fn unread_reminders_find_who_wrote_mentioned_and_replied() {
         attachment: None,
         story: false,
         private_reply: None,
+        not_found: false,
     };
     // received_at is sent_at + 5.
     db.insert_message(&incoming("g:aa", "alice", 100, "hi")).await.unwrap();
@@ -3815,6 +3816,7 @@ async fn a_private_replys_group_is_kept_with_its_quote() {
         attachment: None,
         story: false,
         private_reply: Some(reply.clone()),
+        not_found: false,
     };
     let id = db.insert_message(&NewMessage { quote: Some(quote), ..incoming("d:a", "a", 10, "between us") }).await.unwrap();
     assert_eq!(db.message(id).await.unwrap().unwrap().quote.unwrap().private_reply, Some(reply));
@@ -3953,4 +3955,45 @@ async fn saved_for_later_lists_marks_done_and_leaves_with_the_message() {
     assert_eq!(ids(db.saved_messages().await.unwrap()), vec![first]);
     db.remove_conversation(&conv("d:alice")).await.unwrap();
     assert!(db.saved_messages().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_quote_finds_a_message_that_came_late_but_not_a_deleted_one() {
+    let db = test_db().await;
+    let mut reply = incoming("d:a", "a", 2_000, "reply");
+    reply.quote = Some(Quote {
+        author: Some("a".into()),
+        author_name: String::new(),
+        sent_at: 1_000,
+        text: "q".into(),
+        thumbnail: None,
+        attachment: None,
+        story: false,
+        private_reply: None,
+        not_found: true,
+    });
+    let reply = db.insert_message(&reply).await.unwrap();
+    let missing = async || {
+        let listed = db.messages(&conv("d:a"), None, 10).await.unwrap();
+        let listed = listed.into_iter().find(|m| m.id == reply).unwrap().quote.unwrap().not_found;
+        assert_eq!(db.message(reply).await.unwrap().unwrap().quote.unwrap().not_found, listed);
+        listed
+    };
+    assert!(missing().await);
+    let photo = saved_file("/f/photo");
+    let mut original = incoming("d:a", "a", 1_000, "original");
+    original.attachments = vec![photo];
+    let id = db.insert_message(&original).await.unwrap();
+    assert!(!missing().await, "it came after its reply");
+    let mut quote = db.message(reply).await.unwrap().unwrap().quote.unwrap();
+    assert_eq!(quote.thumbnail.as_deref(), Some("/f/photo"), "with its photo");
+    assert_eq!(quote.attachment.as_ref().unwrap().content_type, "image/png");
+    // Deleted, but kept here: its photo isn't shown to who quotes it.
+    let mut original = db.message(id).await.unwrap().unwrap();
+    original.deleted = true;
+    (quote.thumbnail, quote.attachment) = (None, None);
+    quote.fill_from(&original);
+    assert!(quote.not_found && quote.thumbnail.is_none() && quote.attachment.is_none());
+    db.mark_deleted(id).await.unwrap();
+    assert!(missing().await);
 }

@@ -257,7 +257,12 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
         let who = if quote.author.is_none() { "You".to_owned() } else { quote.author_name.clone() };
         let text = quote.text.lines().next().unwrap_or_default();
         let line = truncate(&format!("▎ {who}: {text}"), text_width);
-        laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)])));
+        let row = |line: String| Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)]));
+        laid.rows.push(row(line));
+        let group_unknown = quote.private_reply.as_ref().is_some_and(|reply| reply.group.is_none());
+        if let Some(missing) = signal_backend::message_actions::quote_missing(quote, group_unknown) {
+            laid.rows.push(row(truncate(&format!("▎ {missing}"), text_width)));
+        }
     }
     for (index, attachment) in message.attachments.iter().enumerate() {
         attachment_rows(laid, message.id, index, attachment, text_width, cx);

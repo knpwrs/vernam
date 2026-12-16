@@ -1598,6 +1598,9 @@ impl ConversationView {
                     let id = message.id;
                     // Before the splice, which forgets the scroll position.
                     let was_at_end = this.at_end();
+                    if signal_backend::message_actions::original_came(&mut this.messages, &message) {
+                        this.list.remeasure();
+                    }
                     this.fresh.insert(message.id);
                     this.messages.insert(ix, message);
                     this.list.splice(ix..ix, 1);
@@ -4603,7 +4606,7 @@ impl ConversationView {
                     None => this.state.update(cx, |state, cx| state.report_error("Original message and group not found", cx)),
                 }
             }))
-            .child(render_quote(quote, group_title, colors, palette))
+            .child(render_quote(message_id, quote, group_title, colors, palette))
     }
 }
 
@@ -4620,7 +4623,7 @@ fn quote_author_line(quote: &signal_store::Quote, group_title: Option<Option<Str
 /// `(fill, border)`: the quote's colors from `chat_color::quote`. Its text
 /// is Desktop's gray-90 or gray-05 whichever way it faces, which
 /// `palette.text` is.
-fn render_quote(quote: signal_store::Quote, group_title: Option<Option<String>>, (fill, border): (crate::chat_color::BubbleFill, Hsla), palette: Palette) -> impl IntoElement {
+fn render_quote(message_id: i64, quote: signal_store::Quote, group_title: Option<Option<String>>, (fill, border): (crate::chat_color::BubbleFill, Hsla), palette: Palette) -> impl IntoElement {
     let fg = palette.text;
     // A column with a left border, not a row with a bar beside the text: in a
     // flex row the text is measured unwrapped and would widen the bubble past
@@ -4630,6 +4633,8 @@ fn render_quote(quote: signal_store::Quote, group_title: Option<Option<String>>,
     // Audio has Desktop's microphone where a photo would go.
     let audio = thumbnail.is_none() && quote.attachment.as_ref().is_some_and(|a| a.content_type.starts_with("audio/"));
     let label = quote.attachment.as_ref().map(|a| a.label()).filter(|_| quote.text.trim().is_empty());
+    // Desktop's `renderReferenceWarning`, under the quote.
+    let missing = signal_backend::message_actions::quote_missing(&quote, matches!(group_title, Some(None)));
     div()
         .relative()
         .flex()
@@ -4678,6 +4683,16 @@ fn render_quote(quote: signal_store::Quote, group_title: Option<Option<String>>,
             Some(label) => d.child(div().text_sm().italic().truncate().child(label)),
             None => d.child(div().text_sm().line_clamp(3).text_ellipsis().child(collapse_whitespace(&quote.text))),
         })
+        .children(missing.map(|text| {
+            div()
+                .debug_selector(move || format!("quote-missing-{message_id}"))
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .child(Icon::new(IconName::Unlink).size_4().flex_none().text_color(fg))
+                .child(div().min_w_0().child(text))
+        }))
         .window_fill(fill)
 }
 
@@ -7364,6 +7379,7 @@ mod tests {
                 attachment: None,
                 story: false,
                 private_reply: None,
+                not_found: false,
             });
             Ok::<_, signal_store::Error>((quoted, db.insert_message(&reply).await?))
         }))
@@ -8928,6 +8944,7 @@ mod tests {
             attachment: None,
             story: false,
             private_reply: None,
+            not_found: false,
         };
         assert_eq!(quote_author_line(&quote, None), "Jordan Reyes");
         assert_eq!(quote_author_line(&quote, Some(Some("Hikers".into()))), "Jordan Reyes \u{b7} Hikers");
@@ -8988,6 +9005,7 @@ mod tests {
                     story: false,
                     // A transferred backup's `unknownPrivateReply`.
                     private_reply: Some(signal_store::PrivateReply::default()),
+                    not_found: true,
                 }),
                 attachments: vec![],
                 link_preview: None,
@@ -8998,6 +9016,7 @@ mod tests {
         .unwrap();
         let (mut cx, view) = open_view(cx, &backend, JORDAN);
         let state = view.read_with(&cx, |v, _| v.state.clone());
+        bounds(&mut cx, format!("quote-missing-{reply}"));
         let quote = bounds(&mut cx, format!("quote-{reply}"));
         cx.simulate_click(quote.center(), gpui_kit::Modifiers::none());
         for _ in 0..300 {

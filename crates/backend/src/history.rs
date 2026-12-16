@@ -1034,7 +1034,7 @@ async fn import_item(
                 Some(Quote {
                     author_name: name.unwrap_or_else(|| "You".into()),
                     author,
-                    sent_at: q.targetSentTimestamp? as i64,
+                    sent_at: q.targetSentTimestamp.unwrap_or(0) as i64,
                     text: q.text.as_ref().map(|t| t.body.clone()).unwrap_or_default(),
                     thumbnail: None,
                     // A quote of a view-once message says only that
@@ -1056,6 +1056,8 @@ async fn import_item(
                     },
                     story: false,
                     private_reply,
+                    // Desktop's import: not found when it has no timestamp.
+                    not_found: q.targetSentTimestamp.is_none(),
                 })
             });
             let message = NewMessage {

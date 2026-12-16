@@ -227,6 +227,12 @@ pub struct Quote {
     /// Desktop commit 98032f98).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_reply: Option<PrivateReply>,
+    /// We don't have the message, or it was deleted for everyone (Desktop's
+    /// `referencedMessageNotFound`, `ts/messages/copyQuote.preload.ts`).
+    /// Looked for again whenever the quote is read, as Desktop does when
+    /// it's drawn (`doubleCheckMissingQuoteReference`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_found: bool,
 }
 
 /// The group a private reply's quoted message is in.
@@ -942,6 +948,26 @@ impl Conversation {
         match &self.group_state.membership {
             Membership::Invited { by: Some(by) } => Some(by),
             _ => self.added_by.as_deref(),
+        }
+    }
+}
+
+impl Quote {
+    /// Takes what only the quoted message here knows: its photo or link
+    /// preview's image, a voice message, or a view-once message, which says
+    /// only that (Desktop's `copyQuoteContentFromOriginal`). Of one deleted
+    /// for everyone, nothing more is shown than the quote says (commit
+    /// 99fc2055), even when it's kept.
+    pub fn fill_from(&mut self, original: &Message) {
+        self.not_found = original.deleted;
+        if original.view_once.is_some() {
+            self.text.clear();
+            self.attachment = Some(QuotedAttachment::view_once());
+        } else if !original.deleted {
+            self.thumbnail = original.thumbnail();
+            if let Some(first) = original.attachments.first() {
+                self.attachment = Some(QuotedAttachment::of(first));
+            }
         }
     }
 }
@@ -2424,7 +2450,27 @@ impl AppDb {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
-        row.as_ref().map(message_from_row).transpose()
+        let mut message = row.as_ref().map(message_from_row).transpose()?;
+        self.find_missing_quotes(message.as_mut_slice()).await?;
+        Ok(message)
+    }
+
+    /// Looks again for the messages these quote that weren't found when they
+    /// came: one can arrive after its reply.
+    async fn find_missing_quotes(&self, messages: &mut [Message]) -> Result<()> {
+        for message in messages {
+            let Some(quote) = message.quote.as_mut().filter(|q| q.not_found && !q.story) else { continue };
+            let chat = match &quote.private_reply {
+                Some(reply) => reply.group.as_ref(),
+                None => Some(&message.conversation_id),
+            };
+            let Some(chat) = chat else { continue };
+            let found = self.find_message(chat, quote.author.as_deref(), quote.sent_at).await?;
+            if let Some(original) = found {
+                quote.fill_from(&original);
+            }
+        }
+        Ok(())
     }
 
     /// Finds a message by its cross-device identity. `author == None` = self.
@@ -2501,6 +2547,7 @@ impl AppDb {
             .map(message_from_row)
             .collect::<Result<Vec<_>>>()?;
         out.reverse();
+        self.find_missing_quotes(&mut out).await?;
         Ok(out)
     }
 
@@ -2579,7 +2626,9 @@ impl AppDb {
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(message_from_row).collect()
+        let mut messages = rows.iter().map(message_from_row).collect::<Result<Vec<_>>>()?;
+        self.find_missing_quotes(&mut messages).await?;
+        Ok(messages)
     }
 
     /// Outgoing messages: status only moves forward (Sending < Sent < Delivered < Read),

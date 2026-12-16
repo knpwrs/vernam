@@ -42,6 +42,32 @@ pub fn can_pin_message(message: &Message) -> bool {
     !message.deleted && message.notice.is_none()
 }
 
+/// What a quote says under it when its message isn't here or was deleted
+/// (Desktop's `renderReferenceWarning`, `ts/components/conversation/Quote.dom.tsx`);
+/// `group_unknown`: a private reply to a group we don't know.
+pub fn quote_missing(quote: &signal_store::Quote, group_unknown: bool) -> Option<&'static str> {
+    (quote.not_found && !quote.story)
+        .then_some(if group_unknown { "Original message and group not found" } else { "Original message not found" })
+}
+
+/// `came` joined an open chat: replies to it shown above "Original message
+/// not found" lose that (Desktop's `doubleCheckMissingQuoteReference`). Says
+/// whether any did.
+pub fn original_came(messages: &mut [Message], came: &Message) -> bool {
+    if came.deleted {
+        return false;
+    }
+    let author = came.author.as_deref().filter(|_| came.direction == Direction::Incoming);
+    let mut any = false;
+    for quote in messages.iter_mut().filter_map(|m| m.quote.as_mut()) {
+        if quote.not_found && quote.private_reply.is_none() && quote.sent_at == came.sent_at && quote.author.as_deref() == author {
+            quote.fill_from(came);
+            any = true;
+        }
+    }
+    any
+}
+
 /// Whether a message's menu offers "Retry Send": ours, failed for some or
 /// all, and not deleted since.
 pub fn can_retry_send(message: &Message) -> bool {

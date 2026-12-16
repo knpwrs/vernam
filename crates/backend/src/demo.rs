@@ -184,6 +184,7 @@ async fn seed(db: &AppDb, data_dir: &Path) -> signal_store::Result<()> {
         attachment: message.attachments.first().map(signal_store::QuotedAttachment::of),
         story: false,
         private_reply: None,
+        not_found: false,
     };
     let react = |emoji: &str, from: Option<&str>| Reaction { emoji: emoji.into(), author: from.map(|f| aci(f).into()), sent_at: now };
 
@@ -2929,6 +2930,7 @@ async fn demo_quote(db: &AppDb, conversation: &ConversationId, quote: Option<i64
         attachment: m.attachments.first().map(signal_store::QuotedAttachment::of),
         story: false,
         private_reply,
+        not_found: false,
     })
 }
 

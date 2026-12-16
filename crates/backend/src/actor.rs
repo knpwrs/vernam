@@ -1710,16 +1710,9 @@ impl Actor {
                         None => Some(message.conversation_id.clone()),
                     } && let Ok(Some(quoted)) = self.db.find_message(&chat, quote.author.as_deref(), quote.sent_at).await
                     {
-                        quote.thumbnail = quoted.thumbnail();
-                        // Ours knows what the wire doesn't: a voice message,
-                        // or a view-once message, which says only that
-                        // (Desktop's `copyQuoteContentFromOriginal`).
-                        if let Some(attachment) = quoted_attachment(&quoted) {
-                            if attachment.view_once {
-                                quote.text.clear();
-                            }
-                            quote.attachment = Some(attachment);
-                        }
+                        quote.fill_from(&quoted);
+                    } else {
+                        quote.not_found = true;
                     }
                 }
                 drop(phase);
@@ -4973,6 +4966,7 @@ impl Actor {
             attachment: quoted_attachment(m),
             story: false,
             private_reply: private_reply.clone(),
+            not_found: false,
         });
 
         let expire_timer = self

@@ -1492,6 +1492,7 @@ fn map_data_message(dm: &DataMessage, origin: Origin, ts: i64, ctx: &MapContext)
                 .as_deref()
                 .filter(|id| !id.is_empty())
                 .map(|id| signal_store::PrivateReply { group_id: Some(hex::encode(id)), group: None }),
+            not_found: false,
         })
     });
 
@@ -1906,6 +1907,7 @@ fn map_story_reply(
                 attachment: None,
                 story: true,
                 private_reply: None,
+                not_found: false,
             }),
             attachments: Vec::new(),
             link_preview: None,
