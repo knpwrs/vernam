@@ -6455,8 +6455,21 @@ impl Actor {
         };
         let text = String::from_utf8_lossy(&bytes);
         let (body, spans, style_spans) = self.render_body(&text, &long_text.mentions, &long_text.styles).await;
-        match self.db.apply_long_text(message_id, &long_text, &body, &spans, &style_spans).await {
+        // Only the start of the text was there to check the link preview
+        // against when the message came (Desktop's
+        // `getValidLinkPreviewsForFullBody`, commit 9ee76799).
+        // Read again: its image can have come meanwhile.
+        let preview = self.db.message(message_id).await.ok().flatten().and_then(|m| m.link_preview);
+        let dropped = preview.filter(|p| !crate::link_preview::is_valid(&text, &p.url));
+        match self.db.apply_long_text(message_id, &long_text, &body, &spans, &style_spans, dropped.is_some()).await {
             Ok(true) => {
+                // A reply's quote can show it too.
+                let mut image: HashSet<String> = dropped.and_then(|p| p.image).and_then(|i| i.local_path).into_iter().collect();
+                if self.db.keep_unused(&mut image).await.is_ok() {
+                    for file in image {
+                        let _ = std::fs::remove_file(file);
+                    }
+                }
                 self.emit(Event::MessageChanged { conversation, message_id });
                 self.emit(Event::ConversationsChanged);
             }

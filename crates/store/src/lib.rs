@@ -2990,6 +2990,7 @@ impl AppDb {
         body: &str,
         mentions: &[MentionSpan],
         styles: &[StyleSpan],
+        drop_preview: bool,
     ) -> Result<bool> {
         let mut tx = self.write().await?;
         let Some(current) = current_long_text(&mut tx, message_id).await? else { return Ok(false) };
@@ -2999,11 +3000,13 @@ impl AppDb {
         let mentions = (!mentions.is_empty()).then(|| serde_json::to_string(mentions)).transpose()?;
         let styles = (!styles.is_empty()).then(|| serde_json::to_string(styles)).transpose()?;
         let conversation: String = sqlx::query_scalar(
-            "UPDATE messages SET body = ?, mentions = ?, styles = ?, long_text = NULL WHERE id = ? RETURNING conversation_id",
+            "UPDATE messages SET body = ?, mentions = ?, styles = ?, long_text = NULL, \
+                link_preview = CASE WHEN ? THEN NULL ELSE link_preview END WHERE id = ? RETURNING conversation_id",
         )
         .bind(body)
         .bind(mentions)
         .bind(styles)
+        .bind(drop_preview)
         .bind(message_id)
         .fetch_one(&mut *tx)
         .await?;

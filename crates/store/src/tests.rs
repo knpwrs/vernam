@@ -2263,12 +2263,12 @@ async fn a_long_text_replaces_the_start_of_the_body_once() {
     let second = long_text("second");
     db.set_long_text(id, Some(&second)).await.unwrap();
     assert!(!db.set_long_text_state(id, &first, LongTextState::Failed, 1, None).await.unwrap());
-    assert!(!db.apply_long_text(id, &first, "old whole text", &[], &[]).await.unwrap());
+    assert!(!db.apply_long_text(id, &first, "old whole text", &[], &[], false).await.unwrap());
 
     let whole = format!("whole {} and the rest", "x".repeat(2500));
     let styles = [StyleSpan { start: 6, len: 2500, style: TextStyle::Bold }];
     let mentions = [MentionSpan { start: 2507, len: 4, aci: "m".into() }];
-    assert!(db.apply_long_text(id, &second, &whole, &mentions, &styles).await.unwrap());
+    assert!(db.apply_long_text(id, &second, &whole, &mentions, &styles, false).await.unwrap());
     let got = db.message(id).await.unwrap().unwrap();
     assert_eq!((got.body.as_str(), got.long_text), (whole.as_str(), None));
     assert_eq!((got.styles.as_slice(), got.mentions.as_slice()), (&styles[..], &mentions[..]));
@@ -2279,15 +2279,25 @@ async fn a_long_text_replaces_the_start_of_the_body_once() {
         db.conversation(&conv("d:a")).await.unwrap().unwrap().last_message_preview.unwrap().starts_with("whole x"),
         "the chat list shows it"
     );
+    // A link preview the whole text has no link for goes with it.
+    let mut linked = incoming("d:a", "a", 4, "see https://example.org/a");
+    linked.link_preview = Some(LinkPreview { url: "https://example.org/a".into(), title: None, description: None, date: None, image: None });
+    for drop in [false, true] {
+        linked.sent_at += 1;
+        let linked = db.insert_message(&linked).await.unwrap();
+        db.set_long_text(linked, Some(&first)).await.unwrap();
+        assert!(db.apply_long_text(linked, &first, "see https://example.org/abc", &[], &[], drop).await.unwrap());
+        assert_eq!(db.message(linked).await.unwrap().unwrap().link_preview.is_none(), drop);
+    }
     // Applied once.
-    assert!(!db.apply_long_text(id, &second, "again", &[], &[]).await.unwrap());
+    assert!(!db.apply_long_text(id, &second, "again", &[], &[], false).await.unwrap());
 
     // A deleted message takes none.
     let gone = db.insert_message(&incoming("d:a", "a", 3, "start")).await.unwrap();
     db.set_long_text(gone, Some(&first)).await.unwrap();
     db.mark_deleted(gone).await.unwrap();
     assert_eq!(db.message(gone).await.unwrap().unwrap().long_text, None);
-    assert!(!db.apply_long_text(gone, &first, "whole", &[], &[]).await.unwrap());
+    assert!(!db.apply_long_text(gone, &first, "whole", &[], &[], false).await.unwrap());
     assert!(db.long_texts_to_resume(10).await.unwrap().is_empty());
 }
 
