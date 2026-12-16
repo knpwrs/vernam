@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use ratatui::crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use signal_backend::{Backend, CallStatus, CallUpdate, Command, ConnectionState, Event, HistoryProgress};
 use signal_store::{Conversation, ConversationId, ConversationKind, DirectoryEntry, Membership, Message, MessageRequestResponse, SearchHit};
 
+use crate::actions::{self, Action, Choice, Composing, Overlay};
 use crate::graphics::Graphics;
 use crate::images::{self, Images};
 use crate::complete::{self, Typeahead};
@@ -18,6 +19,29 @@ use crate::poll::{self, PollForm};
 use crate::search::{self, Found, Search};
 use crate::timeline::Laid;
 use crate::video::Video;
+
+// A child of this module, for the app's state it reads and changes.
+#[path = "chat_actions.rs"]
+mod chat_actions;
+pub mod compose_preview;
+pub mod later;
+pub mod notify;
+pub mod own_profile;
+pub mod settings;
+pub mod status;
+pub mod sticker_picker;
+pub mod stories;
+pub mod voice;
+// Group settings, calls beyond the open chat's and safety numbers, with
+// the boxes they show (`crate::panel`).
+#[path = "panels.rs"]
+pub(crate) mod panels;
+#[path = "group.rs"]
+mod group;
+#[path = "calls.rs"]
+mod calls;
+#[path = "safety.rs"]
+mod safety;
 
 /// Messages loaded at a time.
 const PAGE: u32 = 60;
@@ -123,8 +147,9 @@ pub enum Msg {
     /// them; an error leaves what's shown as it is.
     Conversations(Result<(Vec<Conversation>, Vec<Conversation>, HashSet<String>), String>),
     /// A file `/attach` read, or why it won't go.
-    /// `command` is what was typed, back in the composer if it won't go.
-    Attached { conversation: ConversationId, file: Result<Attachment, String>, command: String },
+    /// `command` is what was typed, back in the composer if it won't go;
+    /// `quote`, the message being replied to when it was attached.
+    Attached { conversation: ConversationId, file: Result<Attachment, String>, command: String, quote: Option<i64> },
     /// SIGHUP or SIGTERM (the terminal closed, or a shutdown): quit as
     /// Ctrl-Q does, hanging up first.
     Quit,
@@ -147,6 +172,27 @@ pub enum Msg {
     Found { asked: u64, found: Result<(Vec<SearchHit>, Vec<DirectoryEntry>), String> },
     /// A chat with a contact or group from search made, to open.
     Started { conversation: ConversationId, result: Result<(), String> },
+    /// What `/save` did, for the status line.
+    Saved(String),
+    /// A chat's pinned messages, newest pin first.
+    Pins { conversation: ConversationId, pins: Result<Vec<i64>, String> },
+    /// The account's settings the message actions follow: the reaction
+    /// bar's six, and whether the admin delete confirmation was confirmed.
+    Settings { reactions: Vec<String>, admin_delete_seen: bool },
+    /// Audio: a waveform decoded, or what plays next.
+    Voice(voice::VoiceMsg),
+    /// The stickers sent last, for the sticker picker.
+    RecentStickers(Vec<(Vec<u8>, u32)>),
+    /// Something to do with a result that came back (`panels::query_then`).
+    Run(Box<dyn FnOnce(&mut App) + Send>),
+    /// The settings `/settings` shows and notifications follow, read.
+    /// With the number of changes made here when its read began
+    /// (`App::load_prefs`).
+    Prefs(u64, settings::Prefs),
+    /// A new message's chat and the message, for its notification.
+    Notification(notify::Found),
+    /// Our profile, for `/profile`.
+    OwnProfile(signal_backend::OwnProfile),
 }
 
 /// The catch-up after starting, as the GUI's `CatchUp`.
@@ -186,10 +232,43 @@ pub enum Screen {
     Main,
 }
 
+/// The rail's tabs, left of the chats: the GUI's navigation tabs
+/// (`views::nav`), in its order. Calls, Stories and Later take the chat
+/// list's place, as the GUI's do (`/history`, `/stories` and `/later` show
+/// them too); Settings is the box `/settings` opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailTab {
+    Chats,
+    Calls,
+    Stories,
+    Later,
+    Settings,
+}
+
+impl RailTab {
+    pub const ALL: [RailTab; 5] = [RailTab::Chats, RailTab::Calls, RailTab::Stories, RailTab::Later, RailTab::Settings];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RailTab::Chats => "Chats",
+            RailTab::Calls => "Calls",
+            RailTab::Stories => "Stories",
+            RailTab::Later => "Later",
+            RailTab::Settings => "Settings",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The tab's list: the chats, or the calls, stories or saved messages
+    /// in their place.
     Chats,
     Composer,
+    /// A message is selected in the timeline (Desktop's targeted message).
+    Timeline,
+    /// The rail: ↑↓ switch tabs, → goes back to the tab's list.
+    Rail,
 }
 
 /// The chat on screen.
@@ -223,6 +302,15 @@ pub struct OpenChat {
     pub rows_before_newer: Option<usize>,
     /// Attachments asked for (message id, index): shown as downloading.
     pub fetched: HashSet<(i64, usize)>,
+    /// The message selected in the timeline, for its actions.
+    pub selected: Option<i64>,
+    /// The selection moved: the next draw scrolls it into view.
+    pub reveal: bool,
+    /// Once the newest page is here, the newest message is selected (End
+    /// in a chat opened at a search result).
+    select_newest: bool,
+    /// The chat's pinned messages, newest pin first.
+    pub pins: Vec<i64>,
     /// Bumped whenever what's laid out changes.
     pub version: u64,
     /// The layout, for ((width, height), version).
@@ -254,6 +342,10 @@ impl OpenChat {
             highlight: None,
             rows_before_newer: None,
             fetched: HashSet::new(),
+            selected: None,
+            reveal: false,
+            select_newest: false,
+            pins: Vec::new(),
             version: 0,
             laid: None,
             mark_read_sent: None,
@@ -289,9 +381,20 @@ pub struct App {
     /// The queue of messages that came while the app was closed, being
     /// read: the app waits on it, as the GUI does (`views::syncing`).
     pub catching_up: Option<CatchUp>,
-    /// A message came during the catch-up: the bell rings once it ends,
-    /// as the GUI holds its notification till then.
-    held_bell: bool,
+    /// Notifications for new messages (held during the catch-up).
+    pub notify: notify::Notify,
+    /// The settings notifications follow and `/settings` shows.
+    pub prefs: settings::Prefs,
+    /// `/settings`, over the chat.
+    pub settings: Option<settings::SettingsView>,
+    /// Settings reads and this device's settings writes, run one at a time
+    /// in the order asked (`App::save_setting` in `app/settings.rs`).
+    setting_jobs: std::cell::OnceCell<futures::channel::mpsc::UnboundedSender<futures::future::BoxFuture<'static, ()>>>,
+    /// Changes made in `/settings` so far: a read begun before the latest
+    /// is older than what shows.
+    pub(crate) prefs_changes: u64,
+    /// `/profile`, over the chat.
+    pub profile_view: Option<own_profile::ProfileView>,
     /// A passing notice for the status line.
     pub notice: Option<(String, Instant)>,
     pub conversations: Vec<Conversation>,
@@ -320,7 +423,7 @@ pub struct App {
     /// The call screen is up (rather than the chats, with the call going on).
     pub call_shown: bool,
     /// Our ACI, once the account is ready (admins-only groups need it).
-    our_aci: Option<String>,
+    pub(crate) our_aci: Option<String>,
     /// Our number, once ready: video limits depend on its country.
     our_phone: Option<String>,
     /// People whose safety number changed since we verified it.
@@ -350,8 +453,31 @@ pub struct App {
     /// sleeps.
     last_tick: std::time::SystemTime,
     pub help: bool,
+    /// Where the rail's tabs were drawn, for clicks; empty when the screen
+    /// is too narrow for the rail.
+    pub rail_hits: Vec<(ratatui::layout::Rect, RailTab)>,
+    /// The Later tab, open.
+    pub later: Option<later::Later>,
+    /// The messages saved for later.
+    pub saved: later::Saved,
     /// The "New poll" form, open over the chat, and the chat it's for.
     pub poll_form: Option<(ConversationId, PollForm)>,
+    /// A reply or an edit the composer is writing, and the chat it's in.
+    pub composing: Option<(ConversationId, Composing)>,
+    /// A message's menu or one of its dialogs, over the open chat.
+    pub overlay: Option<Overlay>,
+    /// The reaction bar's six, as the account has them.
+    pub reactions: Vec<String>,
+    /// Desktop's admin delete confirmation was confirmed once.
+    admin_delete_seen: bool,
+    /// Audio playing, and a voice message recording.
+    pub voice: voice::Voice,
+    /// `/sticker`'s picker, over the chat.
+    pub sticker_picker: Option<sticker_picker::StickerPicker>,
+    /// `/stories`'s box, over the chats.
+    pub stories: Option<stories::Stories>,
+    /// The draft's link preview.
+    pub preview: compose_preview::ComposePreview,
     pub quit: bool,
     /// Quitting once the call we hung up on ends (or `HANG_UP_WAIT` passes).
     quit_after_call: Option<Instant>,
@@ -368,7 +494,15 @@ pub struct App {
     pub want_fetch: Vec<(i64, usize)>,
     conversations_dirty: bool,
     loading_conversations: bool,
-    last_load: Option<Instant>,
+    pub(crate) last_load: Option<Instant>,
+    /// Where `/save` saves without a path: Downloads, as the GUI's Save
+    /// starts there.
+    pub downloads: PathBuf,
+    /// The chat commands' confirmations and lookups (`chat_actions`).
+    chat_actions: chat_actions::ChatActions,
+    /// A box of `crate::panel` over the chat, and what its commands wait on.
+    pub panel: Option<crate::panel::Panel>,
+    extras: panels::Extras,
 }
 
 impl App {
@@ -389,7 +523,12 @@ impl App {
             connection: None,
             history: None,
             catching_up: None,
-            held_bell: false,
+            notify: Default::default(),
+            prefs: Default::default(),
+            setting_jobs: Default::default(),
+            prefs_changes: 0,
+            settings: None,
+            profile_view: None,
             notice: None,
             our_aci: None,
             our_phone: None,
@@ -421,6 +560,14 @@ impl App {
             last_tick: std::time::SystemTime::now(),
             help: false,
             poll_form: None,
+            composing: None,
+            overlay: None,
+            reactions: signal_emoji::default_reactions(None),
+            admin_delete_seen: false,
+            voice: voice::Voice::default(),
+            sticker_picker: None,
+            stories: None,
+            preview: compose_preview::ComposePreview::default(),
             quit: false,
             bell: false,
             timeline_rows: 20,
@@ -430,6 +577,16 @@ impl App {
             conversations_dirty: false,
             loading_conversations: false,
             last_load: None,
+            downloads: directories::UserDirs::new()
+                .and_then(|dirs| dirs.download_dir().map(Path::to_owned))
+                .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().join("Downloads")))
+                .unwrap_or_default(),
+            chat_actions: Default::default(),
+            panel: None,
+            rail_hits: Vec::new(),
+            later: None,
+            saved: Default::default(),
+            extras: Default::default(),
         }
     }
 
@@ -465,8 +622,8 @@ impl App {
     }
 
     fn end_catch_up(&mut self) {
-        if self.catching_up.take().is_some() && std::mem::take(&mut self.held_bell) {
-            self.bell = true;
+        if self.catching_up.take().is_some() {
+            self.release_held_notification();
         }
     }
 
@@ -638,7 +795,7 @@ impl App {
             return Some("This group has ended");
         }
         if chat.blocked {
-            return Some("You blocked this chat: unblock it on your phone or in the app");
+            return Some("You blocked this chat: /unblock to message it");
         }
         if chat.left {
             return Some("You're no longer in this group");
@@ -651,7 +808,7 @@ impl App {
             }
         }
         if !chat.accepted {
-            return Some("A message request: /accept to reply, or answer on your phone or in the app");
+            return Some("A message request: /accept to reply, or /block, /report or /deletechat");
         }
         if chat.kind == ConversationKind::Group
             && chat.group_state.announcements_only
@@ -681,6 +838,10 @@ impl App {
             && self.call.as_ref().is_some_and(|call| call.remote_video || self.call_video || call.participants.iter().any(|p| p.video));
         if video || self.video.active() {
             Duration::from_millis(16)
+        } else if self.voice.busy() || self.preview.due() {
+            voice::POLL
+        } else if self.stories_playing() {
+            stories::TICK
         } else if self.conversations_dirty || self.quit_after_call.is_some() {
             RELOAD_EVERY
         } else {
@@ -698,7 +859,7 @@ impl App {
             }
             Msg::Conversations(conversations) => self.on_conversations(conversations),
             Msg::Quit => self.request_quit(),
-            Msg::Attached { conversation, file, command } => self.on_attached(conversation, file, command),
+            Msg::Attached { conversation, file, command, quote } => self.on_attached(conversation, file, command, quote),
             Msg::Messages { conversation, generation, before, messages } => self.on_messages(conversation, generation, before, messages),
             Msg::Message { conversation, generation, id, message } => self.on_message(conversation, generation, id, message),
             Msg::Names { conversation, names } => {
@@ -712,7 +873,61 @@ impl App {
             Msg::Newer { conversation, generation, after, messages } => self.on_newer(conversation, generation, after, messages),
             Msg::Found { asked, found } => self.on_found(asked, found),
             Msg::Started { conversation, result } => self.on_started(conversation, result),
+            Msg::Saved(said) => self.say(said),
+            Msg::Pins { conversation, pins } => match pins {
+                Ok(pins) => {
+                    if let Some(chat) = self.chat.as_mut().filter(|chat| chat.id == conversation) {
+                        chat.pins = pins;
+                        chat.changed();
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "couldn't read the pinned messages"),
+            },
+            Msg::Settings { reactions, admin_delete_seen } => {
+                self.reactions = reactions;
+                self.admin_delete_seen = admin_delete_seen;
+            }
+            Msg::Voice(msg) => self.on_voice(msg),
+            Msg::RecentStickers(recents) => self.on_recent_stickers(recents),
+            Msg::Run(then) => then(self),
+            Msg::Prefs(changes, prefs) => self.on_prefs(changes, prefs),
+            Msg::Notification(found) => self.on_notification(found),
+            Msg::OwnProfile(profile) => self.on_own_profile(profile),
         }
+    }
+
+    /// The open chat's pinned messages, read again.
+    fn load_pins(&mut self) {
+        let Some(chat) = &self.chat else { return };
+        let (db, id) = (self.backend.db().clone(), chat.id.clone());
+        let conversation = id.clone();
+        self.query(
+            async move { db.pinned_messages(&id).await.map(|pins| pins.iter().map(|m| m.id).collect()).map_err(|error| format!("{error:#}")) },
+            move |pins| Msg::Pins { conversation, pins },
+        );
+    }
+
+    /// The settings the message actions follow, read again: the reaction
+    /// bar's six as the GUI shows them (the account's, else Signal's in the
+    /// skin tone picked), and the admin delete confirmation's.
+    fn load_settings(&mut self) {
+        let db = self.backend.db().clone();
+        self.query(
+            async move {
+                let stored: Vec<String> = db
+                    .setting(signal_backend::SETTING_PREFERRED_REACTIONS)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default();
+                let tone = db.setting(signal_emoji::SKIN_TONE_SETTING).await.ok().flatten();
+                let tone = signal_emoji::tone_from_setting(tone.as_deref());
+                let seen = db.setting(signal_backend::message_actions::SETTING_ADMIN_DELETE_EDUCATION_SEEN).await.ok().flatten();
+                (signal_emoji::preferred_reactions(&stored, tone), seen.as_deref() == Some("true"))
+            },
+            |(reactions, admin_delete_seen)| Msg::Settings { reactions, admin_delete_seen },
+        );
     }
 
     /// What runs between events: reading the list again, typing
@@ -760,6 +975,11 @@ impl App {
         }
         self.show_group_video();
         self.maybe_mark_read();
+        self.voice_tick();
+        self.preview_tick();
+        self.extras_tick();
+        self.profile_tick();
+        self.stories_tick();
     }
 
     fn load_conversations(&mut self) {
@@ -800,6 +1020,15 @@ impl App {
         self.unverified = unverified;
         self.titles = conversations.iter().chain(&self.archived).filter_map(|c| Some((c.id.as_direct()?.to_owned(), c.title.clone()))).collect();
         self.conversations = conversations;
+        // New messages all read (on another device too): the terminal's
+        // status stops announcing them.
+        // (The list read in flight is one at a time, started at `last_load`.)
+        if let Some(unseen) = &self.notify.unseen
+            && self.last_load.is_some_and(|started| started > unseen.at)
+            && !unseen.chats.iter().any(|id| self.conversation(id).is_some_and(signal_backend::chat_actions::is_unread))
+        {
+            self.notify.unseen = None;
+        }
         // Everything unarchived (on the phone) while the archive was open.
         if self.archive_open && self.archived.is_empty() {
             self.archive_open = false;
@@ -823,7 +1052,7 @@ impl App {
     /// messages showing and the terminal in front: what Desktop marks read
     /// is what's been seen.
     fn maybe_mark_read(&mut self) {
-        if self.screen != Screen::Main || !self.present() || self.call_shown || self.waiting() {
+        if self.screen != Screen::Main || !self.present() || self.call_shown || self.waiting() || !self.chat_on_screen() {
             return;
         }
         // The GUI's `mark_read` and `read_open_votes_and_reactions`, and a
@@ -869,6 +1098,13 @@ impl App {
         }
         if !same {
             self.stop_typing();
+            // An edit isn't a draft: it ends with the chat, as a reply does.
+            self.end_edit();
+            self.composing = None;
+            self.overlay = None;
+            if self.focus == Focus::Timeline {
+                self.focus = Focus::Composer;
+            }
             // The composer's text stays with its chat: Enter sends to the
             // chat it was written for, never the one switched to.
             let mentions = std::mem::take(&mut self.mentions);
@@ -886,6 +1122,9 @@ impl App {
         let mut chat = OpenChat::new(id.clone());
         // The first page is on its way: no other until it's here.
         chat.loading_older = true;
+        if same && let Some(open) = &self.chat {
+            chat.pins = open.pins.clone();
+        }
         let generation = chat.generation;
         let (db, page_of, conversation) = (self.backend.db().clone(), id.clone(), id.clone());
         match at {
@@ -904,6 +1143,7 @@ impl App {
             }
         }
         self.chat = Some(chat);
+        self.load_pins();
         if !members.is_empty() {
             let db = self.backend.db().clone();
             let conversation = id.clone();
@@ -997,9 +1237,11 @@ impl App {
             return;
         }
         let names = std::mem::take(&mut chat.names);
+        let pins = std::mem::take(&mut chat.pins);
         let id = chat.id.clone();
         let mut chat = OpenChat::new(id.clone());
         chat.names = names;
+        chat.pins = pins;
         chat.loading_older = true;
         let generation = chat.generation;
         self.chat = Some(chat);
@@ -1058,6 +1300,10 @@ impl App {
                 page.sort_by_key(key);
                 chat.messages = page;
                 chat.first_page_loaded = true;
+                if std::mem::take(&mut chat.select_newest) {
+                    chat.selected = chat.messages.last().map(|m| m.id);
+                    chat.reveal = true;
+                }
             }
             Some(before) => {
                 // Read before by its oldest message's place: gone since (it
@@ -1112,6 +1358,18 @@ impl App {
                 }
             }
             None => {
+                // A selected message gone: the one after it, else the one
+                // before, is selected instead.
+                if chat.selected == Some(id)
+                    && let Some(at) = chat.messages.iter().position(|m| m.id == id)
+                {
+                    let next = chat.messages.get(at + 1).or_else(|| at.checked_sub(1).and_then(|at| chat.messages.get(at)));
+                    chat.selected = next.map(|m| m.id);
+                    chat.reveal = true;
+                }
+                if self.overlay.as_ref().is_some_and(|overlay| overlay.message_id() == id) {
+                    self.overlay = None;
+                }
                 chat.messages.retain(|m| m.id != id);
                 // A page still on its way may hold it.
                 if !chat.first_page_loaded || chat.loading_older || chat.loading_newer {
@@ -1136,9 +1394,19 @@ impl App {
                 self.screen = Screen::Main;
                 self.conversations_dirty = true;
                 self.catching_up = Some(CatchUp::new());
+                self.load_settings();
+                self.load_prefs();
+                // For the Later tab's badge.
+                self.reload_saved();
             }
             Event::Unlinked => {
                 self.chat = None;
+                self.composing = None;
+                self.overlay = None;
+                self.sticker_picker = None;
+                self.stories = None;
+                self.voice = voice::Voice::default();
+                self.panel = None;
                 self.take_input();
                 self.drafts.clear();
                 self.conversations.clear();
@@ -1151,7 +1419,11 @@ impl App {
                 self.typing.clear();
                 self.history = None;
                 self.catching_up = None;
-                self.held_bell = false;
+                self.notify.clear();
+                self.settings = None;
+                self.profile_view = None;
+                self.later = None;
+                self.saved.forget();
                 self.screen = Screen::Link { url: None, error: Some("This device was unlinked.".into()) };
                 self.send(Command::Link);
             }
@@ -1172,22 +1444,34 @@ impl App {
             Event::History(progress) => self.on_history(progress),
             Event::ConversationsChanged | Event::ContactsSynced | Event::ChatFoldersChanged => self.conversations_dirty = true,
             Event::ConversationRemoved(id) => {
+                self.saved_changed(None, &id);
                 if self.chat.as_ref().is_some_and(|chat| chat.id == id) {
                     // Before it's closed, which `stop_typing` needs to say where.
                     self.stop_typing();
                     self.chat = None;
+                    self.overlay = None;
                     self.take_input();
+                    if self.focus == Focus::Timeline {
+                        self.focus = Focus::Chats;
+                    }
                 }
+                self.composing.take_if(|(chat, _)| *chat == id);
                 self.drafts.remove(&id);
+                self.drop_recording_in(&id);
                 if self.poll_form.as_ref().is_some_and(|(chat, _)| *chat == id) {
                     self.poll_form = None;
                 }
                 self.conversations_dirty = true;
             }
             Event::ConversationCleared(id) => {
+                self.saved_changed(None, &id);
                 if self.chat.as_ref().is_some_and(|chat| chat.id == id) {
-                    // Its draft stays: opened again below.
+                    // Its draft stays: opened again below. The messages a
+                    // reply or an edit was for are gone.
                     self.stop_typing();
+                    self.end_edit();
+                    self.composing = None;
+                    self.overlay = None;
                     let mentions = std::mem::take(&mut self.mentions);
                     let text = self.take_input();
                     if !text.trim().is_empty() {
@@ -1199,10 +1483,24 @@ impl App {
                     }
                 }
             }
-            Event::MessageChanged { conversation, message_id } => self.reload_message(conversation, message_id),
+            // Edited, or deleted (which takes it off the list).
+            Event::MessageChanged { conversation, message_id } => {
+                self.saved_changed(Some(message_id), &conversation);
+                self.reload_message(conversation, message_id);
+            }
             Event::MessageRemoved { conversation, message_id } => {
+                self.saved_changed(Some(message_id), &conversation);
                 let generation = self.chat.as_ref().map_or(0, |chat| chat.generation);
+                let pinned = self.chat.as_ref().is_some_and(|chat| chat.id == conversation && chat.pins.contains(&message_id));
                 self.on_message(conversation, generation, message_id, Ok(None));
+                if pinned {
+                    self.load_pins();
+                }
+            }
+            Event::PinsChanged(conversation) => {
+                if self.chat.as_ref().is_some_and(|chat| chat.id == conversation) {
+                    self.load_pins();
+                }
             }
             Event::AuthorNamesChanged(names) => {
                 if let Some(chat) = &mut self.chat {
@@ -1222,18 +1520,15 @@ impl App {
                     who.push((author, Instant::now()));
                 }
             }
-            Event::Incoming { conversation, .. } => {
-                // Only for what isn't in front of you already.
-                let seen = self.present() && !self.call_shown && self.chat.as_ref().is_some_and(|chat| chat.id == conversation);
-                let muted = self.conversation(&conversation).is_some_and(|c| c.muted);
-                if !seen && !muted {
-                    if self.catching_up.is_some() {
-                        self.held_bell = true;
-                    } else {
-                        self.bell = true;
-                    }
-                }
+            Event::Incoming { conversation, message_id, mentions_me, replies_to_me } => {
+                self.on_incoming(conversation, message_id, signal_backend::notifications::Mentions { mentions_me, replies_to_me })
             }
+            Event::AccountSettingsChanged => self.load_prefs(),
+            event @ (Event::OwnProfileChanged
+            | Event::ProfileSaved(_)
+            | Event::UsernameReserved { .. }
+            | Event::UsernameSaved(_)
+            | Event::UsernameLinkReset(_)) => self.on_profile_event(event),
             Event::Call(update) => self.on_call(update),
             Event::CallMuted { target: None, .. } => {
                 self.call_audio = false;
@@ -1243,6 +1538,22 @@ impl App {
                 self.call_video = false;
                 self.say(format!("Camera: {why}"));
             }
+            event @ (Event::RecipientFound { .. } | Event::MessageRequestAnswered { .. }) => self.on_chat_action_event(event),
+            Event::Stickers(packs) => self.on_sticker_packs(Some(packs), None),
+            Event::FavoriteStickers(favorites) => self.on_sticker_packs(None, Some(favorites)),
+            Event::LinkPreview { url, preview } => self.on_link_preview(url, preview),
+            Event::StoriesChanged => self.on_story_event(false),
+            Event::StorySettingsChanged => self.on_story_event(true),
+            event @ (Event::GroupPeek { .. }
+            | Event::CallLinksChanged
+            | Event::CallLinkCreated(_)
+            | Event::CallLinkOpened(_)
+            | Event::CallLinkRefused { .. }
+            | Event::CallDevices(_)
+            | Event::SafetyNumber { .. }
+            | Event::GroupLinkPreview(_)
+            | Event::GroupOpened { .. }
+            | Event::GroupLinkFailed { .. }) => self.on_extra_event(event),
             Event::Error(error) => self.say(error),
             Event::CaptchaRequired => self.say("Signal wants a captcha: send from the Vernam app or your phone to finish it"),
             _ => {}
@@ -1309,6 +1620,16 @@ impl App {
         if input {
             self.last_input = Instant::now();
         }
+        // Seen: the terminal's status stops saying so. Not for the pointer
+        // only passing over the terminal (mouse capture reports motion).
+        let acted = match &event {
+            TermEvent::Key(_) | TermEvent::Paste(_) => true,
+            TermEvent::Mouse(mouse) => !matches!(mouse.kind, MouseEventKind::Moved),
+            _ => false,
+        };
+        if acted {
+            self.notify.unseen = None;
+        }
         self.on_term_event(event);
         // Back after a while away: what came meanwhile is read now.
         if input {
@@ -1328,6 +1649,21 @@ impl App {
                     form.changed();
                 }
             }
+            TermEvent::Paste(_) if self.settings.is_some() && !self.call_shown => {}
+            TermEvent::Paste(text) if self.profile_view.is_some() && !self.call_shown => self.paste_into_profile(&text),
+            TermEvent::Paste(text) if self.stories.is_some() && !self.call_shown => {
+                self.paste_into_stories(&text);
+            }
+            // Boxes without a text field take none, rather than it going
+            // into the composer hidden behind them.
+            TermEvent::Paste(_) if (self.panel.is_some() || self.sticker_picker.is_some()) && !self.call_shown => {}
+            // Into "Forward To"'s search; the other boxes take no text.
+            TermEvent::Paste(text) if self.overlay.is_some() && !self.call_shown => {
+                if let Some(Overlay::Forward { search, .. }) = self.overlay.as_mut() {
+                    search.input.insert(&text.replace(['\r', '\n'], " "));
+                    search.cursor = 0;
+                }
+            }
             TermEvent::Paste(text) => {
                 if self.screen == Screen::Main && self.focus == Focus::Chats && !self.call_shown && let Some(search) = self.search.as_mut() {
                     // Into the search, on one line.
@@ -1335,7 +1671,7 @@ impl App {
                     search.cursor = 0;
                     self.run_search();
                 } else if self.screen == Screen::Main && self.chat.is_some() && !self.call_shown {
-                    self.focus = Focus::Composer;
+                    self.set_focus(Focus::Composer);
                     self.input.insert(&text);
                     self.refresh_typeahead();
                     self.update_typing();
@@ -1348,7 +1684,14 @@ impl App {
                 self.maybe_mark_read();
             }
             TermEvent::FocusLost => self.focus_reported = Some(false),
-            TermEvent::Mouse(_) if self.waiting() || self.poll_form.is_some() => {}
+            TermEvent::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => self.click(mouse.column, mouse.row),
+            TermEvent::Mouse(_)
+                if self.waiting()
+                    || self.poll_form.is_some()
+                    || self.overlay.is_some()
+                    || self.settings.is_some()
+                    || self.profile_view.is_some()
+                    || !self.chat_on_screen() => {}
             TermEvent::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::ScrollUp => self.scroll_by(WHEEL_ROWS as isize),
                 MouseEventKind::ScrollDown => self.scroll_by(-(WHEEL_ROWS as isize)),
@@ -1370,12 +1713,154 @@ impl App {
         self.maybe_mark_read();
     }
 
+    /// The rail's tab shown: the box it opens, else the chats.
+    pub fn rail_tab(&self) -> RailTab {
+        if self.settings.is_some() {
+            RailTab::Settings
+        } else if self.stories.is_some() {
+            RailTab::Stories
+        } else if self.calls_open() {
+            RailTab::Calls
+        } else if self.later.is_some() {
+            RailTab::Later
+        } else {
+            RailTab::Chats
+        }
+    }
+
+    /// Whether the open chat is drawn: not with Calls or Stories in its
+    /// place, as the GUI's tabs hide it (Settings is a box over it).
+    pub fn chat_on_screen(&self) -> bool {
+        matches!(self.rail_tab(), RailTab::Chats | RailTab::Later | RailTab::Settings)
+    }
+
+    /// The call history is open, in the chat list's place.
+    pub fn calls_open(&self) -> bool {
+        matches!(self.panel, Some(crate::panel::Panel { kind: crate::panel::Kind::Calls { .. }, .. }))
+    }
+
+    /// Moves the keyboard to the rail, where it's drawn.
+    fn focus_rail(&mut self) {
+        if !self.rail_hits.is_empty() && self.rail_free() {
+            self.set_focus(Focus::Rail);
+        }
+    }
+
+    /// A key on the rail: ↑↓ show the tab above or below, → (or Enter, or
+    /// Esc) goes to its list.
+    fn on_rail_key(&mut self, key: KeyEvent) {
+        let at = RailTab::ALL.iter().position(|tab| *tab == self.rail_tab()).unwrap_or(0);
+        let to = match key.code {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => at.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => (at + 1).min(RailTab::ALL.len() - 1),
+            KeyCode::Home | KeyCode::Char('g') => 0,
+            KeyCode::End | KeyCode::Char('G') => RailTab::ALL.len() - 1,
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Esc => return self.set_focus(Focus::Chats),
+            KeyCode::Char('?') => {
+                self.help = true;
+                return;
+            }
+            KeyCode::Char('q') => return self.request_quit(),
+            _ => return,
+        };
+        self.show_tab(RailTab::ALL[to]);
+        self.focus = Focus::Rail;
+    }
+
+    /// Whether the rail can switch tabs: not under a dialog (a menu, the
+    /// poll form, a group's settings, a story open or being made), as the
+    /// GUI's dialogs cover its rail, nor while a question waits for Enter.
+    pub fn rail_free(&self) -> bool {
+        // A question counts while it shows; after, the next key drops it.
+        let calls_only = match &self.panel {
+            None => true,
+            Some(panel) => {
+                matches!(panel.kind, crate::panel::Kind::Calls { .. }) && panel.asked.as_ref().is_none_or(|(.., at)| at.elapsed() >= NOTICE_SHOWN)
+            }
+        };
+        self.screen == Screen::Main
+            && !self.waiting()
+            && !self.call_shown
+            && !self.help
+            && !self.ringing()
+            && self.overlay.is_none()
+            && self.poll_form.is_none()
+            && self.sticker_picker.is_none()
+            && self.profile_view.is_none()
+            && calls_only
+            && self.stories.as_ref().is_none_or(|s| s.viewer.is_none() && s.creator.is_none())
+            && self.settings.as_ref().is_none_or(|s| s.asked.as_ref().is_none_or(|(.., at)| at.elapsed() >= NOTICE_SHOWN))
+    }
+
+    /// A click: on the rail, its tab.
+    fn click(&mut self, column: u16, row: u16) {
+        let at = ratatui::layout::Position { x: column, y: row };
+        let Some(&(_, tab)) = self.rail_hits.iter().find(|(area, _)| area.contains(at)) else { return };
+        if self.rail_free() {
+            self.show_tab(tab);
+        }
+    }
+
+    /// Shows a tab of the rail, closing the one shown.
+    pub fn show_tab(&mut self, tab: RailTab) {
+        if self.rail_tab() == tab {
+            return;
+        }
+        // Under another tab too (a call link made, then Stories shown).
+        if self.calls_open() {
+            self.panel = None;
+        }
+        self.stories = None;
+        self.settings = None;
+        self.later = None;
+        // The chat list's search goes with the list.
+        self.search = None;
+        match tab {
+            RailTab::Chats => self.set_focus(Focus::Chats),
+            RailTab::Calls => {
+                self.open_calls(None);
+            }
+            RailTab::Stories => self.open_stories(),
+            RailTab::Later => self.open_later(),
+            RailTab::Settings => self.open_settings(),
+        }
+        // The list has the keys, not the chat behind.
+        if tab != RailTab::Chats && self.focus != Focus::Rail {
+            self.set_focus(Focus::Chats);
+        }
+    }
+
+    /// Whether a bare letter answers a ringing call (else only with Ctrl):
+    /// not where letters are typed or are actions of their own (the
+    /// composer, every box, the timeline's message actions, the Later
+    /// list's).
+    pub fn bare_keys_answer(&self) -> bool {
+        !matches!(self.focus, Focus::Composer | Focus::Timeline) && !self.box_open() && !(self.later.is_some() && self.focus == Focus::Chats)
+    }
+
+    /// A box over the chat, or the chat list's search, has the keys.
+    fn box_open(&self) -> bool {
+        (self.focus == Focus::Chats && self.search.is_some())
+            || self.overlay.is_some()
+            || self.poll_form.is_some()
+            || self.sticker_picker.is_some()
+            || self.panel.is_some()
+            || self.settings.is_some()
+            || self.profile_view.is_some()
+            || self.stories.is_some()
+    }
+
     fn on_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         // Anywhere.
         match key.code {
             KeyCode::Char('q') if ctrl => return self.request_quit(),
+            // In a box, Ctrl-C cancels as Esc does there, rather than
+            // clearing the draft hidden behind it or quitting.
+            KeyCode::Char('c') if ctrl && self.screen == Screen::Main && !self.call_shown && self.box_open() => {
+                return self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
             KeyCode::Char('c') if ctrl => {
                 if self.input.is_empty() {
                     self.request_quit();
@@ -1398,10 +1883,12 @@ impl App {
             return;
         }
         if self.ringing() {
-            // With Ctrl anywhere; bare letters only outside the composer, so
-            // typing "and" as the call comes in doesn't answer it. Other keys
-            // go on to the composer.
-            let bare = !ctrl && !alt && self.focus != Focus::Composer;
+            // With Ctrl anywhere; bare letters only outside the composer and
+            // every box (several take typing: the forward search, a story
+            // reply, the profile's fields, the chat list's search), so
+            // typing "and" as the call comes in doesn't answer it. Other
+            // keys go on to the composer or the box.
+            let bare = !ctrl && !alt && self.bare_keys_answer();
             match key.code {
                 KeyCode::Char('a') if ctrl || bare => return self.accept_call(false),
                 KeyCode::Char('v') if ctrl || bare => return self.accept_call(true),
@@ -1451,6 +1938,35 @@ impl App {
             }
             return;
         }
+        if self.focus == Focus::Rail {
+            if self.rail_free() && !self.rail_hits.is_empty() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+                return self.on_rail_key(key);
+            }
+            // Covered (a dialog opened over it) or gone (too narrow): the
+            // tab's list has the keys.
+            if self.focus == Focus::Rail {
+                self.set_focus(Focus::Chats);
+            }
+        }
+        if self.settings.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_settings_key(key);
+        }
+        if self.profile_view.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_profile_key(key);
+        }
+        if self.stories.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_stories_key(key);
+        }
+        // The box stays for after the call.
+        if self.panel.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_panel_key(key);
+        }
+        if self.overlay.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_overlay_key(key);
+        }
+        if self.sticker_picker.is_some() && !(key.code == KeyCode::F(2) && self.call.is_some()) {
+            return self.on_sticker_key(key);
+        }
         match key.code {
             KeyCode::F(2) if self.call.is_some() => {
                 self.call_shown = true;
@@ -1460,24 +1976,38 @@ impl App {
             KeyCode::Char('p') if ctrl => return self.step_chat(-1),
             KeyCode::Down if alt => return self.step_chat(1),
             KeyCode::Up if alt => return self.step_chat(-1),
-            KeyCode::PageUp => return self.scroll_by(self.page()),
-            KeyCode::PageDown => return self.scroll_by(-self.page()),
+            // With a message selected, the selection moves a page instead.
+            KeyCode::PageUp if self.focus != Focus::Timeline => return self.scroll_by(self.page()),
+            KeyCode::PageDown if self.focus != Focus::Timeline => return self.scroll_by(-self.page()),
             KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => return self.scroll_by(1),
             KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => return self.scroll_by(-1),
             KeyCode::Tab if self.focus == Focus::Composer && self.typeahead.is_some() => return self.accept_typeahead(),
             KeyCode::Tab | KeyCode::BackTab => {
-                self.focus = match self.focus {
+                let focus = match self.focus {
                     Focus::Chats if self.chat.is_some() => Focus::Composer,
                     _ => Focus::Chats,
                 };
-                return;
+                return self.set_focus(focus);
             }
             _ => {}
         }
         match self.focus {
-            Focus::Chats => self.on_list_key(key),
+            Focus::Chats if self.later.is_some() => self.on_later_key(key),
+            Focus::Chats | Focus::Rail => self.on_list_key(key),
             Focus::Composer => self.on_composer_key(key),
+            Focus::Timeline => self.on_timeline_key(key),
         }
+    }
+
+    /// Moves the keyboard; leaving the timeline drops its selection.
+    fn set_focus(&mut self, focus: Focus) {
+        if focus != Focus::Timeline
+            && let Some(chat) = self.chat.as_mut()
+            && chat.selected.take().is_some()
+        {
+            chat.changed();
+        }
+        self.focus = focus;
     }
 
     fn request_quit(&mut self) {
@@ -1518,6 +2048,7 @@ impl App {
             KeyCode::Char('/') => self.search = Some(Search::default()),
             // Back from the archive, as its back button.
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') if self.archive_open => self.set_archive_open(false),
+            KeyCode::Left | KeyCode::Char('h') => self.focus_rail(),
             KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
             KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
@@ -1638,22 +2169,27 @@ impl App {
                 let entry = entry.clone();
                 // As the GUI's, starting a chat ends the search.
                 self.search = None;
-                if self.conversation(&entry.id).is_some() {
-                    return self.open_found_chat(entry.id, None);
-                }
-                let db = self.backend.db().clone();
-                let conversation = entry.id.clone();
-                self.query(
-                    async move {
-                        let update = signal_store::ConversationUpdate { kind: Some(entry.kind), title: Some(entry.title), phone: entry.phone, ..Default::default() };
-                        db.upsert_conversation(&entry.id, update).await.map_err(|error| format!("{error:#}"))
-                    },
-                    move |result| Msg::Started { conversation, result },
-                );
-                return;
+                return self.start_conversation(entry);
             }
         };
         self.open_found_chat(id, at);
+    }
+
+    /// Opens the chat with a contact or group, making it first when there's
+    /// none (the GUI's `start_conversation`).
+    fn start_conversation(&mut self, entry: DirectoryEntry) {
+        if self.conversation(&entry.id).is_some() {
+            return self.open_found_chat(entry.id, None);
+        }
+        let db = self.backend.db().clone();
+        let conversation = entry.id.clone();
+        self.query(
+            async move {
+                let update = signal_store::ConversationUpdate { kind: Some(entry.kind), title: Some(entry.title), phone: entry.phone, ..Default::default() };
+                db.upsert_conversation(&entry.id, update).await.map_err(|error| format!("{error:#}"))
+            },
+            move |result| Msg::Started { conversation, result },
+        );
     }
 
     fn open_found_chat(&mut self, id: ConversationId, at: Option<i64>) {
@@ -1676,6 +2212,10 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // A voice message recording here takes Enter and Esc.
+        if self.on_recording_key(key) {
+            return;
+        }
         if let Some(typeahead) = self.typeahead.as_mut() {
             match key.code {
                 KeyCode::Up => return typeahead.up(),
@@ -1690,10 +2230,23 @@ impl App {
             }
         }
         match key.code {
-            KeyCode::Esc => {
-                self.focus = Focus::Chats;
+            // A reply or an edit ends first (Desktop's Esc in the composer).
+            KeyCode::Esc if self.composing().is_some() => {
+                self.end_edit();
+                self.composing = None;
                 return;
             }
+            // Then the link preview goes, then the audio playing stops.
+            KeyCode::Esc => {
+                if !self.remove_link_preview() && !self.stop_audio() {
+                    self.focus = Focus::Chats;
+                }
+                return;
+            }
+            // Up from an empty composer selects the newest message, for its
+            // actions. (The GUI targets messages with Desktop's ⌘J; Ctrl-J
+            // is a new line here.)
+            KeyCode::Up if self.input.is_empty() => return self.start_selecting(),
             KeyCode::Enter if alt || shift => self.input.insert("\n"),
             KeyCode::Enter => return self.submit(),
             KeyCode::Char('j') if ctrl => self.input.insert("\n"),
@@ -1723,8 +2276,579 @@ impl App {
         self.update_typing();
     }
 
+    /// The reply or edit being written in the open chat.
+    pub fn composing(&self) -> Option<&Composing> {
+        let chat = self.chat.as_ref()?;
+        self.composing.as_ref().filter(|(id, _)| *id == chat.id).map(|(_, composing)| composing)
+    }
+
+    /// The message being replied to in the open chat.
+    fn replying_to(&self) -> Option<i64> {
+        match self.composing() {
+            Some(Composing::Reply(message)) => Some(message.id),
+            _ => None,
+        }
+    }
+
+    /// Ends an edit, its text with it (the GUI's `cancel_edit`).
+    fn end_edit(&mut self) {
+        if matches!(self.composing, Some((_, Composing::Edit(_)))) {
+            self.composing = None;
+            self.take_input();
+            self.stop_typing();
+        }
+    }
+
+    /// The message selected in the timeline, while it's loaded.
+    pub fn selected_message(&self) -> Option<&Message> {
+        let chat = self.chat.as_ref()?;
+        let id = chat.selected?;
+        chat.messages.iter().find(|m| m.id == id)
+    }
+
+    /// Selects the newest message, the keyboard going to the timeline.
+    fn start_selecting(&mut self) {
+        let Some(chat) = self.chat.as_mut() else { return };
+        let Some(newest) = chat.messages.last().map(|m| m.id) else { return };
+        chat.selected = Some(newest);
+        chat.reveal = true;
+        chat.changed();
+        self.typeahead = None;
+        self.stop_typing();
+        self.focus = Focus::Timeline;
+    }
+
+    /// Selects the loaded message at `ix`, clamped to those loaded; at
+    /// either end, the next page is asked for (as the GUI's list loads
+    /// older messages near its top).
+    fn select_index(&mut self, ix: isize) {
+        let Some(chat) = self.chat.as_mut() else { return };
+        if chat.messages.is_empty() {
+            return;
+        }
+        let last = chat.messages.len() - 1;
+        let at = ix.clamp(0, last as isize) as usize;
+        let (older, newer) = (ix < 0 || at == 0, ix > last as isize || at == last);
+        chat.selected = Some(chat.messages[at].id);
+        chat.reveal = true;
+        chat.changed();
+        if older {
+            self.load_older();
+        }
+        if newer {
+            self.load_newer();
+        }
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let chat = self.chat.as_ref()?;
+        let id = chat.selected?;
+        chat.messages.iter().position(|m| m.id == id)
+    }
+
+    /// PgUp and PgDn: the message about a screen away (Desktop's
+    /// `page_target`), by the rows laid out.
+    fn page_selection(&mut self, up: bool) {
+        let Some(at) = self.selected_index() else { return };
+        let Some(chat) = self.chat.as_ref() else { return };
+        let page = usize::from(self.timeline_rows.max(1));
+        let start = |ix: usize| chat.laid.as_ref().and_then(|(_, _, laid)| laid.starts.get(&chat.messages[ix].id).copied());
+        let Some(from) = start(at) else { return self.select_index(at as isize + if up { -5 } else { 5 }) };
+        let mut ix = at;
+        loop {
+            let next = if up { ix.checked_sub(1) } else { Some(ix + 1).filter(|&n| n < chat.messages.len()) };
+            let Some(next) = next else { break };
+            ix = next;
+            if start(ix).is_none_or(|row| row.abs_diff(from) >= page) {
+                break;
+            }
+        }
+        self.select_index(ix as isize);
+    }
+
+    /// Keys with a message selected: moving the selection, and its
+    /// actions, by the menu or their own keys (Desktop's message shortcuts
+    /// are ⌘⇧R reply, ⌘⇧E react and ⌘⇧D delete; plain letters here).
+    fn on_timeline_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.chat.as_ref().is_some_and(|chat| chat.select_newest) {
+            // The newest page is on its way, to select its last message.
+            if key.code == KeyCode::Esc {
+                self.set_focus(Focus::Composer);
+            }
+            return;
+        }
+        let Some(message) = self.selected_message().cloned() else {
+            // Gone, or the chat with it.
+            return self.set_focus(if self.chat.is_some() { Focus::Composer } else { Focus::Chats });
+        };
+        let Some(at) = self.selected_index() else { return };
+        match key.code {
+            // The audio playing stops first.
+            KeyCode::Esc => {
+                if !self.stop_audio() {
+                    self.set_focus(Focus::Composer);
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.select_index(at as isize - 1),
+            KeyCode::Down | KeyCode::Char('j') => self.select_index(at as isize + 1),
+            KeyCode::PageUp => self.page_selection(true),
+            KeyCode::PageDown => self.page_selection(false),
+            KeyCode::Home | KeyCode::Char('g') => self.select_index(0),
+            KeyCode::End | KeyCode::Char('G') => self.select_newest(),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('m') => {
+                if self.actions(&message).is_empty() {
+                    self.say("Nothing to do with this");
+                } else {
+                    self.overlay = Some(Overlay::Menu { message_id: message.id, cursor: 0 });
+                }
+            }
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char(c) if !ctrl => self.act_by_key(c, &message),
+            _ => {}
+        }
+    }
+
+    /// End: the newest message, the newest page loaded first when the
+    /// chat shows older ones (Desktop's `#scrollDown`).
+    fn select_newest(&mut self) {
+        let Some(chat) = self.chat.as_ref() else { return };
+        if chat.at_end && chat.first_page_loaded {
+            let last = chat.messages.len() as isize - 1;
+            return self.select_index(last);
+        }
+        self.to_latest();
+        if let Some(chat) = self.chat.as_mut() {
+            chat.select_newest = true;
+        }
+    }
+
+    /// An action's key: done when it applies, else said why not.
+    fn act_by_key(&mut self, key: char, message: &Message) {
+        let actions = self.actions(message);
+        if let Some(action) = actions.iter().find(|a| a.key() == key) {
+            return self.act(*action, message);
+        }
+        if let Some(action) = Action::ALL.iter().find(|a| a.key() == key) {
+            let label = match action {
+                Action::Pin | Action::Unpin => "Pinning",
+                Action::SaveForLater | Action::RemoveFromLater => "Saving for later",
+                Action::RetrySend | Action::RetryDelete => "Retrying",
+                other => other.label(),
+            };
+            self.say(format!("{label} isn't offered for this message"));
+        }
+    }
+
+    /// Whether the open chat is Note to Self.
+    pub fn note_to_self(&self) -> bool {
+        self.open_conversation()
+            .is_some_and(|c| c.kind == ConversationKind::NoteToSelf || c.id.as_direct().is_some_and(|sid| Some(sid) == self.our_aci.as_deref()))
+    }
+
+    /// What the delete-for-everyone rules need to know about the open
+    /// chat (the GUI's `delete_chat`).
+    fn delete_rules(&self) -> signal_backend::deletes::Chat {
+        let chat = self.open_conversation();
+        let we_are_admin = chat.is_some_and(|c| !c.left && self.our_aci.as_ref().is_some_and(|me| c.admins.contains(me)));
+        signal_backend::deletes::Chat::new(
+            self.note_to_self(),
+            chat.is_some_and(|c| c.kind == ConversationKind::Group),
+            we_are_admin,
+            chat.is_some_and(|c| c.ended),
+            &self.backend.remote_config(),
+        )
+    }
+
+    /// Whether `message` can be deleted for everyone, now.
+    pub fn everyone_delete(&self, message: &Message) -> signal_backend::deletes::EveryoneDelete {
+        let now = chrono::Utc::now().timestamp_millis();
+        signal_backend::deletes::everyone(std::slice::from_ref(message), self.delete_rules(), now)
+    }
+
+    /// What can be done with `message` in the open chat, in the menu's
+    /// order: the GUI's message menu and reaction bar, by the backend's
+    /// rules. A timeline notice has none.
+    pub fn actions(&self, message: &Message) -> Vec<Action> {
+        use signal_backend::message_actions as rules;
+        if message.notice.is_some() {
+            return Vec::new();
+        }
+        let chat = self.open_conversation();
+        let ended = chat.is_some_and(|c| c.ended);
+        // Replies and edits go through the composer, which has to send.
+        let can_send = self.cant_send().is_none();
+        let now = chrono::Utc::now().timestamp_millis();
+        let reply_or_react = rules::can_reply_or_react(chat) && rules::can_reply_or_react_to(message);
+        let mut actions = Vec::new();
+        if reply_or_react && can_send {
+            actions.push(Action::Reply);
+        }
+        if reply_or_react {
+            actions.push(Action::React);
+        }
+        if rules::can_vote(message, chat) {
+            actions.push(Action::Vote);
+        }
+        if let Some((index, _)) = voice::audio_of(message) {
+            let loaded = self.voice.playing.as_ref().filter(|p| p.message_id == message.id && p.index == index);
+            actions.push(if loaded.is_some_and(|p| p.is_playing()) { Action::Pause } else { Action::Play });
+            if loaded.is_some() {
+                actions.push(Action::Speed);
+            }
+        }
+        if signal_backend::forwards::can_forward(message) {
+            actions.push(Action::Forward);
+        }
+        if !ended && can_send && signal_backend::edits::can_edit(message, self.note_to_self(), now) {
+            actions.push(Action::Edit);
+        }
+        if chat.is_some_and(rules::can_pin) && rules::can_pin_message(message) {
+            let pinned = self.chat.as_ref().is_some_and(|open| open.pins.contains(&message.id));
+            actions.push(if pinned { Action::Unpin } else { Action::Pin });
+        }
+        if rules::can_end_poll(message, chat) {
+            actions.push(Action::EndPoll);
+        }
+        // As the GUI's menu: any message but one deleted with nothing kept.
+        if !message.deleted || message.kept_deleted {
+            actions.push(if self.is_saved(message.id) { Action::RemoveFromLater } else { Action::SaveForLater });
+        }
+        actions.push(Action::Delete);
+        if rules::can_retry_send(message) {
+            actions.push(Action::RetrySend);
+        }
+        if signal_backend::deletes::retry_kind(message, self.delete_rules(), now).is_some() {
+            actions.push(Action::RetryDelete);
+        }
+        actions
+    }
+
+    /// Does `action` to `message`, or opens its dialog.
+    fn act(&mut self, action: Action, message: &Message) {
+        let Some(conversation) = self.chat.as_ref().map(|chat| chat.id.clone()) else { return };
+        let message_id = message.id;
+        match action {
+            // Desktop's reply: the composer quotes it, and the next send
+            // carries the quote.
+            Action::Reply => {
+                self.end_edit();
+                self.composing = Some((conversation, Composing::Reply(message.clone())));
+                self.set_focus(Focus::Composer);
+            }
+            Action::React => {
+                // The account's six may have changed on another device.
+                self.load_settings();
+                let mine = message.reactions.iter().find(|r| r.author.is_none()).map(|r| r.emoji.as_str());
+                let cursor = mine.and_then(|mine| self.reactions.iter().position(|e| e == mine)).unwrap_or(0);
+                self.overlay = Some(Overlay::React { message_id, cursor });
+            }
+            Action::Vote => self.overlay = Some(Overlay::Vote { message_id, cursor: 0 }),
+            Action::Play | Action::Pause => self.toggle_message_audio(message),
+            Action::Speed => self.cycle_audio_rate(),
+            Action::Forward => self.overlay = Some(Overlay::Forward { message_id, search: Search::default(), picked: Vec::new() }),
+            Action::Edit => self.start_edit(conversation, message.clone()),
+            Action::Pin => self.overlay = Some(Overlay::Pin { message_id, cursor: 0 }),
+            Action::Unpin => self.send(Command::UnpinMessage { message_id }),
+            Action::EndPoll => self.send(Command::EndPoll { message_id }),
+            Action::SaveForLater => self.save_for_later(message_id),
+            Action::RemoveFromLater => self.remove_from_later(message_id),
+            Action::Delete => self.overlay = Some(Overlay::Delete { message_id, cursor: 0 }),
+            Action::RetrySend => self.send(Command::RetrySend { message_id }),
+            Action::RetryDelete => self.send(Command::RetryDeleteForEveryone { message_id }),
+        }
+    }
+
+    /// Desktop's "Edit": the message's text in the composer, sent as an
+    /// edit (the GUI's `start_edit`). What was being written goes, as there.
+    fn start_edit(&mut self, conversation: ConversationId, message: Message) {
+        self.stop_typing();
+        self.take_input();
+        self.input.set(&message.body);
+        self.mentions = message
+            .mentions
+            .iter()
+            .filter_map(|m| Some((message.body.get(m.start..m.start + m.len)?.to_owned(), m.aci.clone())))
+            .collect();
+        self.composing = Some((conversation, Composing::Edit(message)));
+        self.set_focus(Focus::Composer);
+    }
+
+    /// Enter while editing: the edit goes when the text, or who it
+    /// mentions, changed (the GUI's composer's `send` with `editing`). The
+    /// terminal can't show or change formatting, so the message's own goes
+    /// with the edited text (`edits::carry_styles`); dropping it would
+    /// reveal a spoiler to everyone.
+    fn submit_edit(&mut self, original: Message) {
+        if let Some(why) = self.cant_send() {
+            return self.say(why);
+        }
+        let current = self.chat.as_ref().and_then(|chat| chat.messages.iter().find(|m| m.id == original.id)).cloned().unwrap_or(original);
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.open_conversation().is_some_and(|c| c.ended) || !signal_backend::edits::can_edit(&current, self.note_to_self(), now) {
+            return self.say("This message can't be edited anymore");
+        }
+        let text = self.input.text().trim_end().replace(signal_backend::mapping::MENTION_PLACEHOLDER, "");
+        if !text.is_empty() {
+            // Over the text as shown (names, not placeholders), then moved
+            // with the mentions to the body that's sent.
+            let carried = signal_backend::edits::carry_styles(&current.body, &text, &current.styles);
+            let (body, mentions, styles) = signal_backend::mentions::encode_mentions(&text, &self.mentions, &carried);
+            let mut before: Vec<&signal_store::MentionSpan> = current.mentions.iter().collect();
+            before.sort_by_key(|m| m.start);
+            let same_people = before.iter().map(|m| m.aci.as_str()).eq(mentions.iter().map(String::as_str));
+            if text != current.body || !same_people {
+                // Its link preview stays while its link does (the GUI's
+                // edit stages the message's own).
+                let preview = current
+                    .link_preview
+                    .as_ref()
+                    .filter(|p| current.attachments.is_empty() && signal_backend::link_preview::is_valid(&text, &p.url))
+                    .map(|p| signal_backend::LinkPreviewDraft {
+                        url: p.url.clone(),
+                        title: p.title.clone().unwrap_or_default(),
+                        description: p.description.clone(),
+                        date: p.date,
+                        image: None,
+                    });
+                self.send(Command::EditMessage { message_id: current.id, body, mentions, styles, preview });
+            }
+        }
+        self.end_edit();
+    }
+
+    /// Keys over a message's menu or dialog. Each knows its message, which
+    /// must still be in the open chat; otherwise the box goes.
+    fn on_overlay_key(&mut self, key: KeyEvent) {
+        let Some(overlay) = self.overlay.take() else { return };
+        let message = self.chat.as_ref().and_then(|chat| chat.messages.iter().find(|m| m.id == overlay.message_id())).cloned();
+        let Some(message) = message else { return };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // Up and down through `count` rows.
+        let step = |cursor: usize, count: usize| match key.code {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => Some(cursor.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => Some((cursor + 1).min(count.saturating_sub(1))),
+            _ => None,
+        };
+        // A digit picks the row it numbers.
+        let digit = |count: usize| match key.code {
+            KeyCode::Char(c) => c.to_digit(10).map(|d| d as usize).filter(|&d| d >= 1 && d <= count).map(|d| d - 1),
+            _ => None,
+        };
+        let message_id = message.id;
+        match overlay {
+            Overlay::Menu { cursor, .. } => {
+                let actions = self.actions(&message);
+                let cursor = cursor.min(actions.len().saturating_sub(1));
+                if let Some(cursor) = step(cursor, actions.len()) {
+                    self.overlay = Some(Overlay::Menu { message_id, cursor });
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {}
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        if let Some(action) = actions.get(cursor) {
+                            self.act(*action, &message);
+                        }
+                    }
+                    KeyCode::Char(c) if !ctrl => match actions.iter().find(|a| a.key() == c) {
+                        Some(action) => self.act(*action, &message),
+                        None => self.overlay = Some(Overlay::Menu { message_id, cursor }),
+                    },
+                    _ => self.overlay = Some(Overlay::Menu { message_id, cursor }),
+                }
+            }
+            Overlay::React { cursor, .. } => {
+                let count = self.reactions.len();
+                let cursor = cursor.min(count.saturating_sub(1));
+                let pick = match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter | KeyCode::Char(' ') => Some(cursor),
+                    KeyCode::Left | KeyCode::Char('h') | KeyCode::Up | KeyCode::BackTab => {
+                        self.overlay = Some(Overlay::React { message_id, cursor: cursor.saturating_sub(1) });
+                        return;
+                    }
+                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Down | KeyCode::Tab => {
+                        self.overlay = Some(Overlay::React { message_id, cursor: (cursor + 1).min(count.saturating_sub(1)) });
+                        return;
+                    }
+                    _ => digit(count),
+                };
+                let Some(emoji) = pick.and_then(|ix| self.reactions.get(ix)).cloned() else {
+                    self.overlay = Some(Overlay::React { message_id, cursor });
+                    return;
+                };
+                // Picking your existing reaction removes it (the GUI's `react`).
+                let mine = message.reactions.iter().find(|r| r.author.is_none()).map(|r| r.emoji.as_str());
+                let remove = mine == Some(emoji.as_str());
+                self.send(Command::React { message_id, emoji, remove });
+            }
+            Overlay::Vote { cursor, .. } => {
+                let Some(poll) = message.poll.as_ref().filter(|_| signal_backend::message_actions::can_vote(&message, self.open_conversation())) else {
+                    return;
+                };
+                let count = poll.options.len();
+                let cursor = cursor.min(count.saturating_sub(1));
+                if let Some(cursor) = step(cursor, count) {
+                    self.overlay = Some(Overlay::Vote { message_id, cursor });
+                    return;
+                }
+                let toggle = match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter | KeyCode::Char(' ') => Some(cursor),
+                    _ => digit(count),
+                };
+                if let Some(ix) = toggle {
+                    // As a click on the option does in the GUI: the vote
+                    // goes at once, and the box shows it sending.
+                    let tally = poll.tally();
+                    let checked = tally.chosen().contains(&(ix as u32));
+                    let options = signal_store::vote_after_click(&tally, poll.allow_multiple, ix as u32, !checked);
+                    self.send(Command::VotePoll { message_id, options });
+                }
+                self.overlay = Some(Overlay::Vote { message_id, cursor: toggle.unwrap_or(cursor) });
+            }
+            Overlay::Delete { cursor, .. } => {
+                let everyone = self.everyone_delete(&message);
+                let choices = actions::delete_choices(self.note_to_self(), everyone.allowed);
+                let cursor = cursor.min(choices.len() - 1);
+                if let Some(cursor) = step(cursor, choices.len()) {
+                    self.overlay = Some(Overlay::Delete { message_id, cursor });
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Enter | KeyCode::Char(' ') => match choices[cursor].0 {
+                        Choice::ForMe => self.send(Command::DeleteForMe { message_ids: vec![message_id] }),
+                        Choice::ForEveryone if everyone.confirm_admin && !self.admin_delete_seen => {
+                            self.overlay = Some(Overlay::AdminDelete { message_id, cursor: 0 });
+                        }
+                        Choice::ForEveryone => self.send(Command::DeleteForEveryone { message_id }),
+                        Choice::Cancel => {}
+                    },
+                    _ => self.overlay = Some(Overlay::Delete { message_id, cursor }),
+                }
+            }
+            Overlay::AdminDelete { cursor, .. } => {
+                if let Some(cursor) = step(cursor, 2) {
+                    self.overlay = Some(Overlay::AdminDelete { message_id, cursor });
+                    return;
+                }
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char(' ') if cursor == 0 => {
+                        self.admin_delete_seen = true;
+                        let db = self.backend.db().clone();
+                        drop(self.backend.spawn(async move {
+                            if let Err(error) = db.set_setting(signal_backend::message_actions::SETTING_ADMIN_DELETE_EDUCATION_SEEN, "true").await {
+                                tracing::warn!(%error, "couldn't save a setting");
+                            }
+                        }));
+                        self.send(Command::DeleteForEveryone { message_id });
+                    }
+                    // Cancel goes back to the first dialog, as the GUI's.
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => self.overlay = Some(Overlay::Delete { message_id, cursor: 0 }),
+                    _ => self.overlay = Some(Overlay::AdminDelete { message_id, cursor }),
+                }
+            }
+            Overlay::Pin { cursor, .. } => {
+                let durations = signal_backend::message_actions::PIN_DURATIONS;
+                if let Some(cursor) = step(cursor, durations.len()) {
+                    self.overlay = Some(Overlay::Pin { message_id, cursor });
+                    return;
+                }
+                let picked = match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter | KeyCode::Char(' ') => Some(cursor),
+                    _ => digit(durations.len()),
+                };
+                let Some(ix) = picked else {
+                    self.overlay = Some(Overlay::Pin { message_id, cursor });
+                    return;
+                };
+                let duration = durations[ix].1;
+                let pinned = self.chat.as_ref().map_or(0, |chat| chat.pins.len());
+                if pinned < self.backend.remote_config().pinned_message_limit() {
+                    self.send(Command::PinMessage { message_id, duration });
+                } else {
+                    self.overlay = Some(Overlay::ReplacePin { message_id, duration, cursor: 0 });
+                }
+            }
+            Overlay::ReplacePin { duration, cursor, .. } => {
+                if let Some(cursor) = step(cursor, 2) {
+                    self.overlay = Some(Overlay::ReplacePin { message_id, duration, cursor });
+                    return;
+                }
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char(' ') if cursor == 0 => self.send(Command::PinMessage { message_id, duration }),
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => {}
+                    _ => self.overlay = Some(Overlay::ReplacePin { message_id, duration, cursor }),
+                }
+            }
+            Overlay::Forward { mut search, mut picked, .. } => {
+                let targets = self.forward_targets();
+                let shown: Vec<ConversationId> = search.chats(&targets).into_iter().map(|c| c.id.clone()).collect();
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Up => search.cursor = search.cursor.saturating_sub(1),
+                    KeyCode::Down => search.cursor += 1,
+                    // Tab picks or unpicks a chat, up to Desktop's five.
+                    KeyCode::Tab | KeyCode::BackTab => {
+                        if let Some(id) = shown.get(search.cursor) {
+                            if let Some(at) = picked.iter().position(|p| p == id) {
+                                picked.remove(at);
+                            } else if picked.len() < signal_backend::forwards::MAX_CHATS {
+                                picked.push(id.clone());
+                            } else {
+                                self.say(format!("You can forward to {} chats at most", signal_backend::forwards::MAX_CHATS));
+                            }
+                        }
+                    }
+                    // Enter sends: to the chats picked, or the one highlighted.
+                    KeyCode::Enter => {
+                        let conversations = if picked.is_empty() { shown.get(search.cursor).cloned().into_iter().collect() } else { picked };
+                        if conversations.is_empty() {
+                            self.overlay = Some(Overlay::Forward { message_id, search, picked: Vec::new() });
+                            return;
+                        }
+                        self.send(Command::Forward { message_ids: vec![message_id], conversations, edit: None });
+                        return;
+                    }
+                    KeyCode::Backspace if alt || ctrl => search.input.delete_word_back(),
+                    KeyCode::Backspace => search.input.backspace(),
+                    KeyCode::Delete => search.input.delete(),
+                    KeyCode::Char('w') if ctrl => search.input.delete_word_back(),
+                    KeyCode::Char('u') if ctrl => search.input.delete_to_start(),
+                    KeyCode::Left => search.input.left(),
+                    KeyCode::Right => search.input.right(),
+                    KeyCode::Char(c) if !ctrl && !alt => {
+                        let mut buf = [0; 4];
+                        search.input.insert(c.encode_utf8(&mut buf));
+                        search.cursor = 0;
+                    }
+                    _ => {}
+                }
+                if matches!(key.code, KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_)) {
+                    search.cursor = 0;
+                }
+                let rows = search.chats(&targets).len();
+                search.cursor = search.cursor.min(rows.saturating_sub(1));
+                self.overlay = Some(Overlay::Forward { message_id, search, picked });
+            }
+        }
+    }
+
+    /// The chats a forward can go to, as "Forward To" lists them.
+    pub fn forward_targets(&self) -> Vec<Conversation> {
+        self.conversations.iter().filter(|c| signal_backend::forwards::can_forward_to(c)).cloned().collect()
+    }
+
     /// Enter in the composer: a command, or the message.
     fn submit(&mut self) {
+        // An edit is text only: no commands (the GUI's edit sends what's typed).
+        if let Some(Composing::Edit(original)) = self.composing().cloned() {
+            return self.submit_edit(original);
+        }
         let text = self.input.text().to_owned();
         if text.trim().is_empty() {
             return;
@@ -1750,7 +2874,12 @@ impl App {
         // the picked "@Name"s become ones.
         let text = text.trim_end().replace(signal_backend::mapping::MENTION_PLACEHOLDER, "");
         let (body, mentions, _) = signal_backend::mentions::encode_mentions(&text, &self.mentions, &[]);
-        self.send(Command::SendText { conversation, body, quote: None, preview: None, mentions, styles: Vec::new() });
+        let quote = self.replying_to();
+        let preview = self.take_link_preview(&body);
+        self.send(Command::SendText { conversation, body, quote, preview, mentions, styles: Vec::new() });
+        if quote.is_some() {
+            self.composing = None;
+        }
         self.take_input();
         self.stop_typing();
         self.to_latest();
@@ -1759,6 +2888,12 @@ impl App {
     /// Runs a command; false when it wasn't understood.
     fn run_command(&mut self, command: &str) -> bool {
         let (name, rest) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+        if let Some(understood) = self.chat_action(name, rest.trim()) {
+            return understood;
+        }
+        if let Some(understood) = self.extra_command(name, rest.trim()) {
+            return understood;
+        }
         match name {
             "attach" | "a" | "file" | "image" => match parse_path(rest) {
                 // Kept, too, when it waits (a safety number to confirm).
@@ -1771,6 +2906,10 @@ impl App {
             "poll" => self.open_poll_form(),
             "vote" => return self.vote(rest),
             "endpoll" => self.end_poll(),
+            "record" => self.start_recording(),
+            "sticker" => self.open_sticker_picker(),
+            "stories" => self.open_stories(),
+            "later" => self.show_tab(RailTab::Later),
             "call" => self.start_call(false),
             "video" => self.start_call(true),
             "hangup" => {
@@ -1786,6 +2925,7 @@ impl App {
                 _ => self.say("No message request to accept here"),
             },
             "download" | "d" => self.download(),
+            "save" => return self.save(rest),
             // The GUI's chat menu's Archive and Unarchive.
             "archive" | "unarchive" => match self.open_conversation() {
                 Some(chat) => {
@@ -1798,6 +2938,8 @@ impl App {
                 }
                 None => self.say("Open a chat first"),
             },
+            "settings" => self.open_settings(),
+            "profile" => self.open_profile(),
             "help" => self.help = true,
             "quit" | "q" => self.request_quit(),
             other => {
@@ -1838,6 +2980,36 @@ impl App {
         }
     }
 
+    /// `/save [path]`: a received file copied out, on a thread of its own
+    /// (see `save`); false when there's nothing to save.
+    fn save(&mut self, path: &str) -> bool {
+        let Some(chat) = &self.chat else {
+            self.say("Open a chat first");
+            return false;
+        };
+        let Some(message) = crate::save::pick(chat) else {
+            self.say("No file to save in this chat");
+            return false;
+        };
+        let path = if path.trim().is_empty() { None } else { parse_path(path) };
+        let plan = match crate::save::plan(message, path, &self.downloads) {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.say(why);
+                return false;
+            }
+        };
+        let tx = self.tx.clone();
+        let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
+            let _ = tx.send(Msg::Saved(crate::save::run(plan)));
+        });
+        if spawned.is_err() {
+            self.say("Couldn't save the file");
+            return false;
+        }
+        true
+    }
+
     /// `/attach`: the file is checked and read on a thread of its own (a
     /// big one would hold up the screen, a call's video and every key for
     /// seconds), then sent to the chat it was attached in.
@@ -1850,11 +3022,11 @@ impl App {
             return false;
         }
         let Some(chat) = &self.chat else { return false };
-        let (conversation, path) = (chat.id.clone(), path.to_owned());
+        let (conversation, path, quote) = (chat.id.clone(), path.to_owned(), self.replying_to());
         let (config, phone, tx, command) = (self.backend.remote_config(), self.our_phone.clone(), self.tx.clone(), command.to_owned());
         let spawned = std::thread::Builder::new().name("attach".into()).spawn(move || {
             let file = read_attachment(&path, &config, phone.as_deref());
-            let _ = tx.send(Msg::Attached { conversation, file, command });
+            let _ = tx.send(Msg::Attached { conversation, file, command, quote });
         });
         if spawned.is_err() {
             self.say("Couldn't read the file");
@@ -1863,7 +3035,7 @@ impl App {
         true
     }
 
-    fn on_attached(&mut self, conversation: ConversationId, file: Result<Attachment, String>, command: String) {
+    fn on_attached(&mut self, conversation: ConversationId, file: Result<Attachment, String>, command: String, quote: Option<i64>) {
         let Attachment { bytes, file_name, picture } = match file {
             Ok(file) => file,
             Err(why) => {
@@ -1881,7 +3053,7 @@ impl App {
                 conversation: conversation.clone(),
                 images: vec![signal_backend::OutgoingImage { bytes, file_name }],
                 caption: String::new(),
-                quote: None,
+                quote,
                 mentions: Vec::new(),
                 styles: Vec::new(),
             });
@@ -1890,10 +3062,14 @@ impl App {
                 conversation: conversation.clone(),
                 file: signal_backend::OutgoingFile { bytes, file_name: file_name.unwrap_or_else(|| "file".into()), voice: false },
                 caption: String::new(),
-                quote: None,
+                quote,
                 mentions: Vec::new(),
                 styles: Vec::new(),
             });
+        }
+        // The reply it was attached to went with it.
+        if quote.is_some() && self.composing.as_ref().is_some_and(|(chat, c)| *chat == conversation && matches!(c, Composing::Reply(m) if Some(m.id) == quote)) {
+            self.composing = None;
         }
         if self.chat.as_ref().is_some_and(|chat| chat.id == conversation) {
             self.to_latest();
@@ -2018,6 +3194,10 @@ impl App {
         }
         if self.chat.is_none() {
             return;
+        }
+        // The GUI's `recording_voice`: no call while a voice message records.
+        if self.voice.recording_live() {
+            return self.say("Not while a voice message is recording");
         }
         // As the GUI's header offers calls (`call_kind`): not in a message
         // request, a blocked chat, a group we left or that ended.

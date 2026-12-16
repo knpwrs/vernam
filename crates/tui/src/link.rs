@@ -10,7 +10,13 @@ const QUIET: usize = 4;
 
 /// The QR code for `url`, as lines of cells.
 pub fn qr_lines(url: &str) -> Option<Vec<Line<'static>>> {
-    let code = qrcode::QrCode::new(url.as_bytes()).ok()?;
+    qr_bytes(url.as_bytes())
+}
+
+/// The QR code for `bytes` (a safety number's fingerprint), as lines of
+/// cells.
+pub fn qr_bytes(bytes: &[u8]) -> Option<Vec<Line<'static>>> {
+    let code = qrcode::QrCode::new(bytes).ok()?;
     let width = code.width();
     let colors = code.to_colors();
     let dark = |x: usize, y: usize| -> bool {

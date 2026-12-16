@@ -2,6 +2,8 @@
 //! backend as the Vernam app. It's a linked device of its own unless told
 //! to open one of the app's accounts (`--shared`).
 
+mod account_ui;
+mod actions;
 mod app;
 mod args;
 mod complete;
@@ -9,9 +11,13 @@ mod graphics;
 mod images;
 mod input;
 mod link;
+mod media_ui;
+mod panel;
 mod poll;
 mod profile;
+mod save;
 mod search;
+mod stories_ui;
 mod timeline;
 mod ui;
 mod video;
@@ -117,6 +123,11 @@ fn restore(graphics: &Graphics, keyboard: bool) {
     }
     let _ = execute!(out, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture);
     graphics.delete_all_images();
+    // The app's status records go with it (`app::status`): a "new
+    // messages" left on the tab would outlast the app that could show them.
+    // Only ours: a clear without an id would take every record on the
+    // terminal, a program's that started this one included.
+    let _ = write!(out, "{}", crate::app::status::quitting());
     // Not `restore`, which prints its error to stderr: with the terminal
     // gone (a closed tab), that print panics, and the backend would be
     // left unstopped.
@@ -198,6 +209,9 @@ fn run_terminal(
     }
 
     let mut app = App::new(backend, tx, graphics.clone());
+    app.notify.protocol = crate::app::notify::Protocol::detect(|name| std::env::var(name).ok());
+    let mut notifications_shown = 0;
+    let mut status = crate::app::status::Sent::default();
     // Once drawing fails (the terminal is gone), the app quits without
     // the screen, still hanging up first.
     let mut drawing = true;
@@ -207,6 +221,22 @@ fn run_terminal(
                 tracing::warn!(%error, "the terminal went: quitting");
                 drawing = false;
                 app.handle(Msg::Quit);
+            }
+            // Notifications through the terminal (see `app::notify`).
+            if drawing && let Some(protocol) = app.notify.protocol {
+                for posted in std::mem::take(&mut app.notify.posted) {
+                    notifications_shown += 1;
+                    let _ = write!(out, "{}", protocol.escape(notifications_shown, &posted.title, &posted.body));
+                }
+                let _ = out.flush();
+            }
+            // What the app is doing, for the terminal's tab (`app::status`).
+            if drawing {
+                let reports = status.update(app.status(), app.messages_status());
+                if !reports.is_empty() {
+                    let _ = write!(out, "{reports}");
+                    let _ = out.flush();
+                }
             }
             if drawing && std::mem::take(&mut app.bell) {
                 let _ = write!(out, "\x07");

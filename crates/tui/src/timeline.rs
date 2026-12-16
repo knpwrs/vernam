@@ -1,5 +1,6 @@
 //! A chat's messages laid out in rows of a width: headers, wrapped text,
-//! pictures (a block of rows each), reactions, and Desktop's notices.
+//! pictures (a block of rows each), shared contacts, payments and gift
+//! badges, reactions, and Desktop's notices.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,7 +8,9 @@ use std::path::PathBuf;
 use chrono::{Local, TimeZone as _};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use signal_store::{AttachmentMeta, DeliveryStatus, Direction, MentionSpan, Message, StyleSpan, TextStyle, ViewOnce};
+use signal_store::{
+    AttachmentMeta, DeliveryStatus, Direction, GiftBadgeState, MentionSpan, Message, MessageContent, StyleSpan, TextStyle, ViewOnce,
+};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -49,6 +52,8 @@ pub struct Laid {
     pub pictures: Vec<Picture>,
     /// Each message's first row.
     pub starts: HashMap<i64, usize>,
+    /// The selected message's rows, first and past the last.
+    pub selected: Option<(usize, usize)>,
 }
 
 /// What laying out needs besides the messages.
@@ -63,6 +68,26 @@ pub struct Context<'a> {
     pub group: bool,
     /// A message jumped to from search, drawn highlighted.
     pub highlight: Option<i64>,
+    /// The message selected for its actions, drawn marked.
+    pub selected: Option<i64>,
+    /// The chat's pinned messages.
+    pub pinned: &'a [i64],
+    /// The audio playing, if it's in this chat.
+    pub audio: Option<AudioProgress>,
+    /// Downloaded audio's waveforms and lengths, by file (`None`: decoding).
+    pub waves: &'a HashMap<PathBuf, Option<(Vec<f32>, f64)>>,
+}
+
+/// Where the audio playing is, for its row in the timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioProgress {
+    pub message_id: i64,
+    pub index: usize,
+    pub playing: bool,
+    /// Seconds.
+    pub position: f64,
+    pub duration: f64,
+    pub rate: f32,
 }
 
 /// Lays out `messages` (oldest first).
@@ -88,12 +113,24 @@ pub fn layout(messages: &[Message], cx: &Context) -> Laid {
             previous = Some(message);
             continue;
         }
+        if let Some(text) = payment_notice(message, cx) {
+            for line in wrap(&[(text, Style::default())], width.saturating_sub(4)) {
+                let text: String = line.iter().map(|(g, _)| g.as_str()).collect();
+                laid.rows.push(Row::Text(centered(&text, width, Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC), ' ')));
+            }
+            highlight(&mut laid, first, message.id, cx);
+            previous = Some(message);
+            continue;
+        }
         let continued = previous.is_some_and(|p| {
             p.notice.is_none()
+                && payment_notice(p, cx).is_none()
                 && p.direction == message.direction
                 && p.author == message.author
                 && message.sent_at - p.sent_at < GROUP_WITHIN_MS
                 && local(p.sent_at).date_naive() == day
+                // A pinned one has its header, which says so.
+                && !cx.pinned.contains(&message.id)
         });
         if !continued {
             laid.rows.push(Row::Text(header(message, cx)));
@@ -109,20 +146,28 @@ pub fn layout(messages: &[Message], cx: &Context) -> Laid {
     laid
 }
 
-/// The rows from `first` on, highlighted if they're the message jumped to.
+/// The rows from `first` on, highlighted if they're the message jumped to
+/// or the one selected (which the timeline also marks in its margin).
 fn highlight(laid: &mut Laid, first: usize, id: i64, cx: &Context) {
-    if cx.highlight != Some(id) {
+    let background = if cx.selected == Some(id) {
+        laid.selected = Some((first, laid.rows.len()));
+        SELECTED
+    } else if cx.highlight == Some(id) {
+        FOUND
+    } else {
         return;
-    }
+    };
     for row in &mut laid.rows[first..] {
         if let Row::Text(line) = row {
-            line.style = line.style.bg(FOUND);
+            line.style = line.style.bg(background);
         }
     }
 }
 
 /// A found message's background: the chat list's highlight.
 pub const FOUND: Color = Color::Indexed(238);
+/// The selected message's: a shade apart from a found one's.
+pub const SELECTED: Color = Color::Indexed(237);
 
 fn local(millis: i64) -> chrono::DateTime<Local> {
     Local.timestamp_millis_opt(millis).single().unwrap_or_else(Local::now)
@@ -164,6 +209,10 @@ fn header(message: &Message, cx: &Context) -> Line<'static> {
     if message.edited {
         spans.push(Span::styled(" (edited)", Style::default().fg(Color::DarkGray)));
     }
+    // The GUI lists pins in a bar over the chat; here the message says so.
+    if cx.pinned.contains(&message.id) {
+        spans.push(Span::styled(" 📌", Style::default().fg(Color::DarkGray)));
+    }
     if message.expires_in > 0 {
         spans.push(Span::styled(" ⏱", Style::default().fg(Color::DarkGray)));
     }
@@ -197,6 +246,11 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
         push_wrapped(laid, &[(format!("◌ {label}"), dim.add_modifier(Modifier::ITALIC))], text_width);
         return;
     }
+    if let Some(content) = &message.content {
+        content_rows(laid, message, content, text_width, cx);
+        reaction_row(laid, message);
+        return;
+    }
     if let Some(quote) = &message.quote {
         let who = if quote.author.is_none() { "You".to_owned() } else { quote.author_name.clone() };
         let text = quote.text.lines().next().unwrap_or_default();
@@ -227,6 +281,11 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
         let line = truncate(&format!("🔗 {title}"), text_width);
         laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)])));
     }
+    reaction_row(laid, message);
+}
+
+/// The reactions under a message, if it has any.
+fn reaction_row(laid: &mut Laid, message: &Message) {
     if !message.reactions.is_empty() {
         // Each emoji once, with how many chose it, in first-chosen order.
         let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -238,6 +297,86 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
         }
         let text: Vec<String> = counts.iter().map(|(emoji, n)| if *n > 1 { format!("{emoji} {n}") } else { (*emoji).to_owned() }).collect();
         laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::raw(text.join("  "))])));
+    }
+}
+
+/// Who sent a message, by name (`None`: we did).
+fn sender_name(message: &Message, cx: &Context) -> Option<String> {
+    let author = message.author.as_deref()?;
+    Some(message.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| (cx.name)(author)))
+}
+
+/// A direct chat's title: the other person's name. Payments and gift
+/// badges only go between two people.
+fn chat_title(message: &Message, cx: &Context) -> Option<String> {
+    message.conversation_id.0.strip_prefix("d:").map(|sid| (cx.name)(sid))
+}
+
+/// A payment activation event, which Desktop shows as a notice rather
+/// than in a bubble (`PaymentEventNotification`), as the GUI does.
+fn payment_notice(message: &Message, cx: &Context) -> Option<String> {
+    if message.deleted && !message.kept_deleted {
+        return None;
+    }
+    match &message.content {
+        Some(MessageContent::Payment(event)) if !event.is_notification() => {
+            let text = event.description(sender_name(message, cx).as_deref(), chat_title(message, cx).as_deref());
+            Some(format!("💳 {text}"))
+        }
+        _ => None,
+    }
+}
+
+/// A shared contact, payment notification or gift badge, in the words of
+/// the GUI's `message_content` (Desktop's). A contact's details are listed
+/// under its name, since there's no details dialog to open here; an opened
+/// donation of ours says what the GUI's View opens.
+fn content_rows(laid: &mut Laid, message: &Message, content: &MessageContent, width: u16, cx: &Context) {
+    use signal_backend::content_text as text;
+    let dim = Style::default().fg(Color::DarkGray);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let outgoing = message.direction == Direction::Outgoing;
+    match content {
+        MessageContent::Contact(contact) => {
+            let title = text::contact_title(contact);
+            push_wrapped(laid, &[(format!("👤 {title}"), bold)], width);
+            if let Some(organization) = contact.organization.as_ref().filter(|o| !o.is_empty() && **o != title) {
+                push_wrapped(laid, &[(organization.clone(), dim)], width);
+            }
+            let mut fields: Vec<(String, String)> = Vec::new();
+            fields.extend(contact.numbers.iter().map(|n| (text::phone_label(n), n.value.clone())));
+            fields.extend(contact.emails.iter().map(|e| (text::email_label(e), e.value.clone())));
+            fields.extend(contact.addresses.iter().map(|a| (text::address_label(a), text::address_lines(a).join(", "))));
+            fields.extend(contact.display_nickname().map(|n| ("Nickname".to_owned(), n)));
+            fields.extend(contact.note.clone().filter(|n| !n.is_empty()).map(|n| ("Notes".to_owned(), n)));
+            for (label, value) in fields {
+                push_wrapped(laid, &[(format!("{label}: "), dim), (value, Style::default())], width);
+            }
+        }
+        MessageContent::Payment(event) => {
+            let description = event.description(sender_name(message, cx).as_deref(), chat_title(message, cx).as_deref());
+            push_wrapped(laid, &[(format!("💳 {description}"), bold)], width);
+            push_wrapped(laid, &[(text::PAYMENT_STATUS.to_owned(), dim)], width);
+            if let Some(note) = text::payment_note(event) {
+                push_wrapped(laid, &[(note.to_owned(), Style::default())], width);
+            }
+        }
+        MessageContent::GiftBadge(gift) => match gift.state {
+            GiftBadgeState::Unopened | GiftBadgeState::Failed => {
+                push_wrapped(laid, &[(format!("🎁 {}", text::gift_unopened(outgoing).0), Style::default())], width);
+            }
+            GiftBadgeState::Opened | GiftBadgeState::Redeemed => {
+                let now = chrono::Utc::now().timestamp_millis();
+                let remaining = text::gift_remaining(gift.expiration, now);
+                push_wrapped(laid, &[(format!("✨ {}", text::GIFT_TITLE), bold), (format!("  {remaining}"), dim)], width);
+                let under = if outgoing {
+                    text::outgoing_gift(&chat_title(message, cx).unwrap_or_default())
+                } else {
+                    text::gift_button(false).to_owned()
+                };
+                push_wrapped(laid, &[(under, dim)], width);
+            }
+        },
     }
 }
 
@@ -285,6 +424,60 @@ fn attachment_rows(laid: &mut Laid, message_id: i64, index: usize, attachment: &
     };
     let line = truncate(&what, width);
     laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)])));
+    if attachment.content_type.starts_with("audio/") {
+        laid.rows.push(Row::Text(audio_row(message_id, index, attachment, width, cx)));
+    }
+}
+
+/// The GUI's audio player in a message (`audio_player`, after Desktop's
+/// `MessageAudio`): play or pause (download, before it's here), the
+/// waveform filled as far as it's played, the time (counting down while
+/// it's loaded), and the rate while it's loaded.
+fn audio_row(message_id: i64, index: usize, attachment: &AttachmentMeta, width: u16, cx: &Context) -> Line<'static> {
+    use signal_backend::audio;
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let dim = Style::default().fg(Color::DarkGray);
+    let path = attachment.local_path.as_ref().map(PathBuf::from);
+    let wave = path.as_ref().and_then(|p| cx.waves.get(p)).and_then(Option::as_ref);
+    let loaded = cx.audio.filter(|a| a.message_id == message_id && a.index == index);
+    let (position, duration) = match loaded {
+        Some(a) => (a.position, a.duration),
+        None => (0., wave.map_or(0., |(_, seconds)| *seconds)),
+    };
+    let played = if duration > 0. { (position / duration).clamp(0., 1.) } else { 0. };
+    let button = match (&path, loaded) {
+        (None, _) => "↓",
+        (Some(_), Some(a)) if a.playing => "‖",
+        _ => "▶",
+    };
+    let time = match (&path, loaded) {
+        (None, _) => size_label(attachment.size),
+        // Desktop counts down while it plays.
+        (Some(_), Some(_)) => audio::clock(duration - position),
+        (Some(_), None) if wave.is_some() => audio::clock(duration),
+        _ => "…".to_owned(),
+    };
+    let rate = loaded.map(|a| format!(" {}", audio::rate_label(a.rate))).unwrap_or_default();
+    let room = usize::from(width).saturating_sub(usize::from(INDENT) + 2 + 1 + time.chars().count() + rate.chars().count());
+    let bars = room.min(audio::BARS);
+    let mut spans = vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(format!("{button} "), Style::default().fg(Color::Cyan))];
+    for bar in 0..bars {
+        // The file's bars squeezed into the room there is: each the
+        // loudest of those it covers. Flat until it's decoded, as Desktop
+        // shows one not downloaded.
+        let peak = wave.map_or(0., |(peaks, _)| {
+            let (from, to) = (bar * peaks.len() / bars, ((bar + 1) * peaks.len() / bars).max(bar * peaks.len() / bars + 1));
+            peaks.get(from..to.min(peaks.len())).unwrap_or_default().iter().copied().fold(0f32, f32::max)
+        });
+        let level = LEVELS[((peak.clamp(0., 1.) * (LEVELS.len() - 1) as f32).round() as usize).min(LEVELS.len() - 1)];
+        let done = (bar as f64 + 0.5) / bars as f64 <= played;
+        spans.push(Span::styled(level.to_string(), if done { Style::default().fg(Color::Cyan) } else { dim }));
+    }
+    spans.push(Span::styled(format!(" {time}"), dim));
+    if !rate.is_empty() {
+        spans.push(Span::styled(rate, Style::default().fg(Color::Cyan)));
+    }
+    Line::from(spans)
 }
 
 fn size_label(bytes: u64) -> String {

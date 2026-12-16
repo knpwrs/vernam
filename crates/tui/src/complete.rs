@@ -11,16 +11,48 @@ pub const LIMIT: usize = 8;
 /// The composer's commands, with what they take and do.
 pub const COMMANDS: &[(&str, &str)] = &[
     ("attach", "<file>  Send a file"),
+    ("record", "Record a voice message"),
+    ("sticker", "Send a sticker"),
+    ("stories", "View, reply to and post stories"),
+    ("later", "Messages saved for later"),
     ("call", "Voice call"),
     ("video", "Video call"),
     ("hangup", "End the call"),
+    ("history", "Call history"),
+    ("createlink", "Make a call link"),
+    ("join", "<link>  Join a call link or a group link"),
+    ("devices", "Camera, microphone and speakers"),
+    ("group", "Group settings and members"),
+    ("rename", "<name>  Rename the group"),
+    ("description", "[text|-]  The group's description"),
+    ("add", "<names>  Add people to the group"),
+    ("leave", "Leave the group"),
+    ("endgroup", "End the group for everyone"),
+    ("link", "[on|off|reset|approval on|off]  The group link"),
+    ("permissions", "[add|edit|send] [all|admins]  Who may do what"),
+    ("safety", "The safety number"),
     ("poll", "Send a poll"),
     ("vote", "<numbers>  Vote in the newest poll"),
     ("endpoll", "End your newest poll"),
     ("accept", "Accept the message request"),
     ("download", "Download the pictures on screen"),
+    ("save", "[path]  Save the file on screen, to Downloads or path"),
     ("archive", "Archive the chat"),
     ("unarchive", "Bring the chat back from the archive"),
+    ("new", "<number or username>  Start a chat"),
+    ("mute", "<1h|8h|1d|1w|always>  Mute the chat"),
+    ("unmute", "Unmute the chat"),
+    ("pinchat", "Pin the chat"),
+    ("unpinchat", "Unpin the chat"),
+    ("unread", "Mark the chat as unread"),
+    ("read", "Mark the chat as read"),
+    ("timer", "[time]  Disappearing messages"),
+    ("block", "Block the chat"),
+    ("unblock", "Unblock the chat"),
+    ("report", "[block]  Report a message request as spam"),
+    ("deletechat", "Delete the chat"),
+    ("settings", "Notifications, privacy and more"),
+    ("profile", "Your name, about and username"),
     ("help", "The keys"),
     ("quit", "Quit"),
 ];
@@ -137,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_slash_offers_the_commands_that_start_so() {
-        assert_eq!(names(&find("/a", 2, &[], None)), ["attach", "accept", "archive"]);
+        assert_eq!(names(&find("/a", 2, &[], None)), ["attach", "add", "accept", "archive"]);
         assert_eq!(names(&find("/ca", 3, &[], None)), ["call"]);
         // Typed in full, so Enter runs it.
         assert!(find("/call", 5, &[], None).is_none());
