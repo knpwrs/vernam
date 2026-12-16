@@ -367,7 +367,9 @@ impl PushService {
             .request(
                 Method::POST,
                 Endpoint::cdn(0, path),
-                HttpAuthOverride::NoOverride,
+                // signal-gpui: the CDN has no use for the account's
+                // credentials (Desktop commit 339896d5).
+                HttpAuthOverride::Unidentified,
             )?
             .multipart(form)
             .send()

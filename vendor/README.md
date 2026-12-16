@@ -229,6 +229,9 @@ this revision on 2026-11-05. Changes:
   `replyPrivately` capability (Desktop commit 0a01c0b), advertised when
   linking and read from other people's profiles; and
   `adminRemoveAndDelete` (f53f1eb3), likewise.
+- `src/push_service/cdn.rs`: a profile photo's upload to CDN 0 no longer
+  carries the account's credentials, which upstream sent (Desktop commit
+  339896d5).
 - `protobuf/SignalService.proto`, `protobuf/Groups.proto`:
   `GroupContextV2.deleteData` and `TerminateGroupAction.clearMembership`,
   as in Desktop since commit f53f1eb3.
