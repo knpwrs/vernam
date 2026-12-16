@@ -90,9 +90,6 @@ const DRAFT_POLL: Duration = Duration::from_millis(50);
 
 /// How often the recording's level and time are read.
 const RECORDING_POLL: Duration = Duration::from_millis(100);
-/// What a recorded voice message is called on disk here (it's sent without
-/// a name).
-const VOICE_FILE_NAME: &str = "Voice message.m4a";
 
 pub enum ComposerEvent {
     Sent,
@@ -1076,7 +1073,7 @@ impl Composer {
         let quote = self.reply_to.take().map(|m| m.id);
         self.state.read(cx).send(Command::SendFile {
             conversation: self.conversation.clone(),
-            file: OutgoingFile { bytes: Arc::new(bytes), file_name: VOICE_FILE_NAME.into(), voice: true },
+            file: OutgoingFile { bytes: Arc::new(bytes), file_name: crate::recorder::FILE_NAME.into(), voice: true },
             caption: String::new(),
             quote,
             mentions: Vec::new(),

@@ -1680,8 +1680,16 @@ pub(crate) async fn run(
                     emit(Event::MessageChanged { conversation: m.conversation_id, message_id });
                 }
             }
-            // Nothing fails offline.
-            Command::RetrySend { .. } => {}
+            // Nothing the demo sends fails; one marked failed goes at once
+            // when retried.
+            Command::RetrySend { message_id } => {
+                let Ok(Some(m)) = db.message(message_id).await else { continue };
+                if matches!(db.mark_resending(message_id).await, Ok(true))
+                    && db.update_status(&m.conversation_id, m.sent_at, DeliveryStatus::Sent).await.is_ok()
+                {
+                    emit(Event::MessageChanged { conversation: m.conversation_id, message_id });
+                }
+            }
             // The demo has no network: a retried delete goes at once.
             Command::RetryDeleteForEveryone { message_id } => {
                 let Ok(Some(m)) = db.message(message_id).await else { continue };

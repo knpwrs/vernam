@@ -98,9 +98,128 @@ pub struct StickerPackPreview {
     pub stickers: Vec<crate::StickerView>,
 }
 
+/// Where the stickers sent last are kept, newest first: the sticker
+/// picker's "Recently used" (Desktop's `recentStickers`).
+pub const RECENT_STICKERS_SETTING: &str = "stickers.recent";
+/// Desktop keeps a row or so of recent stickers.
+pub const MAX_RECENT_STICKERS: usize = 8;
+
+/// `hex(pack):id,hex(pack):id`.
+pub fn format_recent_stickers(recents: &[(Vec<u8>, u32)]) -> String {
+    recents
+        .iter()
+        .map(|(pack, id)| format!("{}:{id}", pack.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub fn parse_recent_stickers(value: &str) -> Vec<(Vec<u8>, u32)> {
+    value
+        .split(',')
+        .filter_map(|item| {
+            let (pack, id) = item.split_once(':')?;
+            let pack = (0..pack.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(pack.get(i..i + 2)?, 16).ok())
+                .collect::<Option<Vec<u8>>>()?;
+            Some((pack, id.parse().ok()?))
+        })
+        .collect()
+}
+
+/// A sticker just sent goes first among the recents, once.
+pub fn note_recent_sticker(recents: &mut Vec<(Vec<u8>, u32)>, pack_id: &[u8], sticker_id: u32) {
+    recents.retain(|(pack, id)| !(pack == pack_id && *id == sticker_id));
+    recents.insert(0, (pack_id.to_owned(), sticker_id));
+    recents.truncate(MAX_RECENT_STICKERS);
+}
+
+/// A titled run of the sticker picker's stickers, each with the pack it
+/// sends with.
+pub type PickerSection = (String, Vec<(std::sync::Arc<crate::StickerPackView>, crate::StickerView)>);
+
+/// The sticker picker without a search, as Desktop's `FunPanelStickers`
+/// lists it: favorites (`favorites` is `None` without the
+/// `stickerFavorites` flag), recently used, then each installed pack in
+/// order. A favorite from a pack that isn't installed sends with a pack of
+/// its own; a recent from one that isn't is left out.
+pub fn picker_sections(
+    packs: &[std::sync::Arc<crate::StickerPackView>],
+    favorites: Option<&[crate::FavoriteStickerView]>,
+    recents: &[(Vec<u8>, u32)],
+) -> Vec<PickerSection> {
+    use std::sync::Arc;
+    let mut sections = Vec::new();
+    if let Some(favorites) = favorites {
+        let favorites: Vec<_> = favorites
+            .iter()
+            .map(|f| {
+                let pack = packs.iter().find(|p| p.id == f.pack_id).cloned().unwrap_or_else(|| {
+                    Arc::new(crate::StickerPackView {
+                        id: f.pack_id.clone(),
+                        key: f.pack_key.clone(),
+                        title: String::new(),
+                        author: String::new(),
+                        stickers: vec![f.sticker.clone()],
+                    })
+                });
+                (pack, f.sticker.clone())
+            })
+            .collect();
+        if !favorites.is_empty() {
+            sections.push(("Favorites".to_owned(), favorites));
+        }
+    }
+    let recents: Vec<_> = recents
+        .iter()
+        .filter_map(|(pack_id, id)| {
+            let pack = packs.iter().find(|p| p.id == *pack_id)?;
+            let sticker = pack.stickers.iter().find(|s| s.id == *id)?;
+            Some((pack.clone(), sticker.clone()))
+        })
+        .collect();
+    if !recents.is_empty() {
+        sections.push(("Recently used".to_owned(), recents));
+    }
+    for pack in packs {
+        let stickers = pack.stickers.iter().map(|s| (pack.clone(), s.clone())).collect();
+        sections.push((pack.title.clone(), stickers));
+    }
+    sections
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_stickers_round_trip() {
+        let recents = vec![(vec![0xde, 0x70], 3), (vec![0x01], 12)];
+        assert_eq!(parse_recent_stickers(&format_recent_stickers(&recents)), recents);
+        assert_eq!(parse_recent_stickers("junk,zz:1,ab:x"), vec![]);
+        let mut recents = recents;
+        note_recent_sticker(&mut recents, &[0x01], 12);
+        assert_eq!(recents, vec![(vec![0x01], 12), (vec![0xde, 0x70], 3)], "once, first");
+        for id in 0..20 {
+            note_recent_sticker(&mut recents, &[0x02], id);
+        }
+        assert_eq!((recents.len(), recents[0].1), (MAX_RECENT_STICKERS, 19));
+    }
+
+    #[test]
+    fn the_picker_lists_favorites_recents_then_packs() {
+        use std::sync::Arc;
+        let sticker = |id| crate::StickerView { id, emoji: None, path: format!("{id}.webp").into() };
+        let pack = Arc::new(crate::StickerPackView { id: vec![1], key: vec![2], title: "Pack".into(), author: String::new(), stickers: vec![sticker(0), sticker(1)] });
+        let elsewhere = crate::FavoriteStickerView { pack_id: vec![9], pack_key: vec![8], sticker: sticker(5) };
+        let titles = |sections: &[PickerSection]| sections.iter().map(|(t, s)| (t.clone(), s.len())).collect::<Vec<_>>();
+        let packs = [pack.clone()];
+        let sections = picker_sections(&packs, Some(std::slice::from_ref(&elsewhere)), &[(vec![1], 1), (vec![7], 0)]);
+        assert_eq!(titles(&sections), [("Favorites".into(), 1), ("Recently used".into(), 1), ("Pack".into(), 2)]);
+        assert_eq!(sections[0].1[0].0.id, vec![9], "a pack of its own");
+        let sections = picker_sections(&packs, None, &[]);
+        assert_eq!(titles(&sections), [("Pack".into(), 2)], "favorites off, nothing recent");
+    }
 
     #[test]
     fn links_name_packs_as_desktops_do() {

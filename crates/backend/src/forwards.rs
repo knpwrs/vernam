@@ -2,7 +2,24 @@
 //! preview, or, when one message is forwarded, what the forward editor left
 //! of them (Desktop's `ForwardMessagesModal` and `ts/types/ForwardDraft`).
 
-use signal_store::{AttachmentMeta, LinkPreview, Message};
+use signal_store::{AttachmentMeta, Conversation, LinkPreview, Message};
+
+/// Desktop's `MAX_FORWARD`: the most chats one forward goes to.
+pub const MAX_CHATS: usize = 5;
+/// Desktop forwards at most this many messages at once.
+pub const MAX_MESSAGES: usize = 30;
+
+/// Whether a message's menu offers "Forward": Desktop doesn't forward
+/// deleted messages, polls or view-once messages (`canForward`).
+pub fn can_forward(message: &Message) -> bool {
+    !message.deleted && message.poll.is_none() && message.view_once.is_none()
+}
+
+/// Whether "Forward To" lists a chat: nothing can be sent to the Signal
+/// chat, a blocked one or an ended group (Desktop's `maybeForwardMessages`).
+pub fn can_forward_to(chat: &Conversation) -> bool {
+    !chat.blocked && !chat.id.is_reserved() && !chat.ended
+}
 
 /// One forwarded message as changed in the forward editor: its new text,
 /// the attachments kept (by index into the message's), and whether its link

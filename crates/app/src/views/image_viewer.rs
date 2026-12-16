@@ -1,7 +1,7 @@
 //! Full-window image viewer (Signal Desktop's lightbox): fit to the window,
 //! zoom up to 100%, download to ~/Downloads.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -246,55 +246,7 @@ fn available_area(window: &Window) -> (f32, f32) {
 
 /// The sent file name, else `signal-<time>.<ext>` like Desktop.
 fn download_name(image: &ViewedImage) -> String {
-    if let Some(name) = image.file_name.as_deref().map(sanitize).filter(|n| !n.is_empty()) {
-        return name;
-    }
-    let ext = image.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "jpg".into());
-    format!("signal-{}.{ext}", chrono::Local::now().format("%Y-%m-%d-%H%M%S"))
-}
-
-/// A file name can't carry a path into the Downloads folder.
-fn sanitize(name: &str) -> String {
-    name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '\0')).collect::<String>().trim_start_matches('.').to_owned()
-}
-
-/// Copies `source` into `dir` as `name` (or `name (1)`, …), claiming the
-/// name atomically so a file that appears meanwhile is never overwritten.
-pub fn save_copy(source: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let mut input = std::fs::File::open(source)?;
-    for _ in 0..1000 {
-        let target = unique_path(dir, name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-            Ok(mut output) => {
-                if let Err(error) = std::io::copy(&mut input, &mut output) {
-                    // No truncated file left behind.
-                    drop(output);
-                    let _ = std::fs::remove_file(&target);
-                    return Err(error);
-                }
-                return Ok(target);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::other("no free file name"))
-}
-
-/// `name`, or `name (1)`, `name (2)`… if taken.
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (name, String::new()),
-    };
-    (1..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .expect("some name is free")
+    signal_backend::saving::download_name(image.file_name.as_deref(), &image.path, chrono::Local::now())
 }
 
 impl gpui_kit::Render for ImageViewer {
@@ -483,26 +435,6 @@ impl gpui_kit::Render for ImageViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn download_names_are_safe_and_unique() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = |name: Option<&str>| ViewedImage {
-            path: PathBuf::from("/x/123-0.png"),
-            size: None,
-            file_name: name.map(Into::into),
-            content_type: "image/png".into(),
-            view_once: false,
-            in_chat: None,
-        };
-        assert_eq!(download_name(&image(Some("../../etc/passwd"))), "etcpasswd");
-        assert!(download_name(&image(None)).starts_with("signal-") && download_name(&image(None)).ends_with(".png"));
-
-        std::fs::write(dir.path().join("cat.png"), b"").unwrap();
-        std::fs::write(dir.path().join("cat (1).png"), b"").unwrap();
-        assert_eq!(unique_path(dir.path(), "cat.png"), dir.path().join("cat (2).png"));
-        assert_eq!(unique_path(dir.path(), "dog.png"), dir.path().join("dog.png"));
-    }
 
     #[gpui_kit::test]
     fn opens_fitted_and_zooms_to_actual_size(cx: &mut gpui_kit::TestAppContext) {

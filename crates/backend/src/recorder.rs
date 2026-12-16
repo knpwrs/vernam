@@ -1,13 +1,18 @@
 //! Recording a voice message, as Signal Desktop does (`AudioRecorder`, the
 //! `audioRecorder` duck): from the microphone to a file, with the level
 //! drawn as it goes, for up to an hour. Desktop encodes MP3; this records
-//! AAC in an M4A file, which is what Signal's phones send.
+//! AAC in an M4A file, which is what Signal's phones send. The app and the
+//! terminal app both record through this.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Desktop's limit (`CompositionRecording`: `DurationInSeconds.HOUR`).
 pub const MAX_SECONDS: f64 = 60. * 60.;
+
+/// What a recorded voice message is called on disk here (it's sent without
+/// a name).
+pub const FILE_NAME: &str = "Voice message.m4a";
 
 /// Levels kept for the bars (Desktop's `MAX_PEAKS`).
 pub const MAX_LEVELS: usize = 400;
@@ -170,9 +175,9 @@ pub fn decibels_to_level(decibels: f32) -> f32 {
     if decibels.is_finite() { ((decibels - NOISE_BED) / -NOISE_BED).clamp(0., 1.) } else { 0. }
 }
 
-#[cfg(test)]
 pub mod fake {
-    //! A recorder that records nothing: time and levels are set by the test.
+    //! A recorder that records nothing, for tests (the app's and the
+    //! terminal app's): time and levels are set by the test.
 
     use std::cell::Cell;
     use std::rc::Rc;

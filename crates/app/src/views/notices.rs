@@ -1,7 +1,7 @@
 //! Timeline notices' icons and "Learn more" dialogs. What they say is
 //! `signal_backend::notice_text`, shared with the terminal app.
 
-pub use signal_backend::notice_text::{call_text, notice_text, profile_change_text};
+pub use signal_backend::notice_text::{notice_text, profile_change_text};
 use signal_store::Notice;
 
 /// The icon Desktop's `SystemMessage` shows beside a notice, for the

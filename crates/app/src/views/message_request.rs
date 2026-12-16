@@ -36,17 +36,8 @@ pub fn safety_tint(cx: &App) -> Hsla {
     Hsla { a, ..Hsla::from(gpui_kit::rgb(rgb)) }
 }
 
-/// The name Desktop's `ContactName` shows with `preferFirstName`: here, the
-/// title's first word.
-pub fn first_name(title: &str) -> &str {
-    title.split_whitespace().next().unwrap_or(title)
-}
-
-/// A chat as Desktop's confirmations name it: a person's first name, a
-/// group's whole title.
-fn short_title(chat: &Conversation) -> &str {
-    if chat.kind == ConversationKind::Group { &chat.title } else { first_name(&chat.title) }
-}
+pub use signal_backend::chat_actions::{first_name, shows_bar};
+use signal_backend::chat_actions::Confirmation;
 
 /// Desktop's `SharedGroupNames`.
 pub fn shared_groups_text(groups: &[String]) -> String {
@@ -70,12 +61,6 @@ pub fn shared_groups(state: &AppState, aci: &str) -> Vec<String> {
 pub fn added_by_name(state: &AppState, chat: &Conversation, names: &HashMap<String, String>) -> Option<String> {
     let aci = chat.inviter()?;
     state.conversation(&ConversationId::direct(aci)).map(|c| c.title.clone()).or_else(|| names.get(aci).cloned())
-}
-
-/// Whether the bar takes the composer's place (Desktop's `CompositionArea`:
-/// blocked, or a request not yet accepted).
-pub fn shows_bar(chat: &Conversation) -> bool {
-    !chat.id.is_reserved() && chat.kind != ConversationKind::NoteToSelf && (chat.blocked || !chat.accepted)
 }
 
 /// What a button does.
@@ -127,67 +112,39 @@ fn answer(state: &Entity<AppState>, chat: &ConversationId, answer: Answer) -> Ru
 
 /// Desktop's `blocking` confirmation.
 pub fn confirm_block(state: &Entity<AppState>, chat: &Conversation, window: &mut Window, cx: &mut App) {
-    let group = chat.kind == ConversationKind::Group;
-    let name = short_title(chat);
-    let (title, body) = if group {
-        (
-            format!("Block and Leave {name}?"),
-            "You will no longer receive messages or updates from this group and members won't be able to add you to this group again.",
-        )
-    } else {
-        (format!("Block {name}?"), "Blocked people won't be able to call you or send you messages.")
-    };
-    let block = Choice { id: "mr-confirm-block", label: "Block".into(), danger: true, run: answer(state, &chat.id, Answer::Block) };
+    let Confirmation { title, body, ok } = signal_backend::chat_actions::request_block(chat);
+    let block = Choice { id: "mr-confirm-block", label: ok.into(), danger: true, run: answer(state, &chat.id, Answer::Block) };
     confirm(window, cx, Some(title), text_body(body), vec![block]);
 }
 
 /// Desktop's `reportingAndMaybeBlocking` confirmation: Report and Block
 /// (unless already blocked), or Report Spam.
 pub fn confirm_report(state: &Entity<AppState>, chat: &Conversation, added_by: Option<String>, window: &mut Window, cx: &mut App) {
-    let body = match (chat.kind == ConversationKind::Group, added_by) {
-        (false, _) => "Signal will be notified that this person may be sending spam. Signal can’t see the content of any chats.".to_owned(),
-        (true, None) => "Signal will be notified that the person who invited you to this group may be sending spam. Signal can’t see the content of any chats.".to_owned(),
-        (true, Some(name)) => format!(
-            "Signal will be notified that {}, who invited you to this group, may be sending spam. Signal can’t see the content of any chats.",
-            first_name(&name)
-        ),
-    };
+    let body = signal_backend::chat_actions::report_body(chat.kind == ConversationKind::Group, added_by.as_deref());
     let mut choices = Vec::new();
     if !chat.blocked {
         choices.push(Choice {
             id: "mr-confirm-report-block",
-            label: "Report and Block".into(),
+            label: signal_backend::chat_actions::REPORT_AND_BLOCK.into(),
             danger: true,
             run: answer(state, &chat.id, Answer::BlockAndSpam),
         });
     }
-    choices.push(Choice { id: "mr-confirm-report", label: "Report Spam".into(), danger: true, run: answer(state, &chat.id, Answer::Spam) });
-    confirm(window, cx, Some("Report as spam?".into()), text_body(body), choices);
+    choices.push(Choice { id: "mr-confirm-report", label: signal_backend::chat_actions::REPORT_SPAM.into(), danger: true, run: answer(state, &chat.id, Answer::Spam) });
+    confirm(window, cx, Some(signal_backend::chat_actions::REPORT_TITLE.into()), text_body(body), choices);
 }
 
 /// Desktop's `unblocking` confirmation, which accepts the request.
 pub fn confirm_unblock(state: &Entity<AppState>, chat: &Conversation, window: &mut Window, cx: &mut App) {
-    let body = if chat.kind == ConversationKind::Group {
-        "Group members will be able to add you to this group again."
-    } else {
-        "You will be able to message and call each other."
-    };
-    let unblock = Choice { id: "mr-confirm-unblock", label: "Unblock".into(), danger: false, run: answer(state, &chat.id, Answer::Accept) };
-    confirm(window, cx, Some(format!("Unblock {}?", short_title(chat))), text_body(body), vec![unblock]);
+    let Confirmation { title, body, ok } = signal_backend::chat_actions::request_unblock(chat);
+    let unblock = Choice { id: "mr-confirm-unblock", label: ok.into(), danger: false, run: answer(state, &chat.id, Answer::Accept) };
+    confirm(window, cx, Some(title), text_body(body), vec![unblock]);
 }
 
 /// Desktop's `deleting` confirmation.
 pub fn confirm_delete(state: &Entity<AppState>, chat: &Conversation, window: &mut Window, cx: &mut App) {
-    let (title, body, label) = if chat.kind == ConversationKind::Group {
-        (
-            format!("Delete and Leave {}?", short_title(chat)),
-            "You will leave this group, and it will be deleted from all your devices.",
-            "Delete and Leave",
-        )
-    } else {
-        ("Delete chat?".to_owned(), "This chat will be deleted from all of your devices.", "Delete")
-    };
-    let delete = Choice { id: "mr-confirm-delete", label: label.into(), danger: true, run: answer(state, &chat.id, Answer::Delete) };
+    let Confirmation { title, body, ok } = signal_backend::chat_actions::request_delete(chat);
+    let delete = Choice { id: "mr-confirm-delete", label: ok.into(), danger: true, run: answer(state, &chat.id, Answer::Delete) };
     confirm(window, cx, Some(title), text_body(body), vec![delete]);
 }
 
@@ -274,6 +231,7 @@ pub fn render_bar(
     } else {
         open(confirm_accept)
     };
+    let offered = signal_backend::chat_actions::request_actions(chat);
     div()
         .id("message-request")
         .debug_selector(|| "message-request".into())
@@ -304,11 +262,11 @@ pub fn render_bar(
                 .flex_wrap()
                 .justify_center()
                 .gap_2()
-                .when(!chat.blocked, |d| d.child(button("mr-block", "Block", true, open(confirm_block))))
-                .when(chat.reported || chat.blocked, |d| d.child(button("mr-delete", "Delete", true, open(confirm_delete))))
-                .when(!chat.reported, |d| d.child(button("mr-report", "Report...", true, report)))
-                .when(chat.blocked, |d| d.child(button("mr-unblock", "Unblock", false, open(confirm_unblock))))
-                .when(!chat.blocked, |d| d.child(button("mr-accept", "Accept", false, accept))),
+                .when(offered.block, |d| d.child(button("mr-block", "Block", true, open(confirm_block))))
+                .when(offered.delete, |d| d.child(button("mr-delete", "Delete", true, open(confirm_delete))))
+                .when(offered.report, |d| d.child(button("mr-report", "Report...", true, report)))
+                .when(offered.unblock, |d| d.child(button("mr-unblock", "Unblock", false, open(confirm_unblock))))
+                .when(offered.accept, |d| d.child(button("mr-accept", "Accept", false, accept))),
         )
         .into_any_element()
 }
@@ -915,11 +873,5 @@ mod tests {
         acknowledged.get_mut("Sam").unwrap().pop();
         assert!(has_unacknowledged(&acknowledged, &found));
         assert!(has_unacknowledged(&BTreeMap::new(), &found));
-    }
-
-    #[test]
-    fn first_names_are_the_titles_first_word() {
-        assert_eq!(first_name("Maya Chen"), "Maya");
-        assert_eq!(first_name(""), "");
     }
 }

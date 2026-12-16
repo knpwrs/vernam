@@ -29,22 +29,34 @@ pub mod profiles;
 pub mod usernames;
 pub mod media;
 pub mod link_preview;
+pub mod tracking;
+pub mod audio;
+pub mod recorder;
 pub mod debug_log;
 pub mod recipients;
 pub mod countries;
 pub mod giphy;
 pub mod sticker_upload;
 pub mod stickers;
+pub mod story_feed;
 pub mod deletes;
 pub mod edits;
 pub mod forwards;
+pub mod message_actions;
 pub mod long_text;
 pub mod notice_text;
+pub mod notifications;
+pub mod content_text;
+pub mod saving;
 pub mod release_notes;
 pub mod megaphones;
 pub mod remote_config;
 pub mod video;
 pub mod message_requests;
+pub mod chat_actions;
+pub mod group_actions;
+pub mod call_text;
+pub mod safety_number;
 pub mod auto_download;
 pub mod routes;
 pub mod server_alerts;
@@ -1066,6 +1078,8 @@ pub struct CallDevices {
 pub use signal_calls::{Device, Devices, ShareSource};
 /// A call link's URL from its root key (`https://signal.link/call/#key=…`).
 pub use signal_calls::link_url as call_link_url;
+/// A call link URL's root key, or `None` when it isn't one.
+pub use signal_calls::parse_link as parse_call_link;
 
 /// The call's video: their latest frame, and our camera's (mirrored).
 #[derive(Clone, Default)]

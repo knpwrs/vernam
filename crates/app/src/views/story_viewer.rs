@@ -23,53 +23,15 @@ use crate::views::stories::{CANVAS_HEIGHT, CANVAS_WIDTH, render_text_story};
 
 /// How often the progress moves.
 const TICK: Duration = Duration::from_millis(50);
-/// Desktop's `DEFAULT_DURATION`.
-const DEFAULT_SECONDS: f64 = 5.;
-/// Desktop's longest story (`MAX_VIDEO_DURATION`).
-const MAX_SECONDS: f64 = 30.;
-/// Desktop's caption, before "Read more" (`CAPTION_INITIAL_LENGTH`).
-const CAPTION_LENGTH: usize = 200;
-/// Quick reactions (Desktop's default reaction set).
-const REACTIONS: [&str; 6] = ["❤️", "👍", "👎", "😂", "😮", "😢"];
-
-/// Desktop's `MyStories__views`.
-pub fn views_text(count: usize) -> String {
-    if count == 1 { "1 view".into() } else { format!("{count} views") }
-}
-
-/// Desktop's `MyStories__replies`.
-fn replies_text(count: usize) -> String {
-    if count == 1 { "1 reply".into() } else { format!("{count} replies") }
-}
-
-/// The button under our story (Desktop's `StoryViewer`): its views, or
-/// "Views off" with view receipts off, and its replies.
-pub fn views_button_text(views: usize, replies: usize, receipts: bool) -> String {
-    let mut parts = Vec::new();
-    if receipts {
-        parts.push(views_text(views));
-    } else if replies == 0 {
-        parts.push("Views off".to_owned());
-    }
-    if replies > 0 {
-        parts.push(replies_text(replies));
-    }
-    parts.join(" ")
-}
+// Desktop's timings and words, shared with the terminal app.
+use signal_backend::story_feed::{REACTIONS, text_seconds, views_button_text};
+pub use signal_backend::story_feed::views_text;
 
 /// The tabs of Desktop's `StoryViewsNRepliesModal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewsTab {
     Views,
     Replies,
-}
-
-/// Desktop's `getStoryDuration` for text: 5 seconds, a second more for
-/// each 15 characters after the first 15, and 2 for a link.
-pub fn text_seconds(text: &str, link: bool) -> f64 {
-    let count = text.chars().count();
-    let extra = count.saturating_sub(15).div_ceil(15);
-    DEFAULT_SECONDS + extra as f64 + if link { 2. } else { 0. }
 }
 
 /// The queue: whose stories, in the list's order.
@@ -231,7 +193,7 @@ impl StoryViewer {
             let (state, viewer) = (state.clone(), viewer.clone());
             let resume = viewer.clone();
             alert
-                .description("Delete this story? It will also be deleted for everyone who received it.")
+                .description(signal_backend::story_feed::DELETE_STORY_TEXT)
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
@@ -269,14 +231,8 @@ impl StoryViewer {
         {
             state.send(Command::FetchStory { id: story.id });
         }
-        let placeholder = match (&story.author, story.group.is_some()) {
-            (None, _) => "Reply".to_owned(),
-            (Some(_), true) => "Reply to Group".to_owned(),
-            (Some(_), false) => {
-                let name = self.sections.get(self.section).map(|s| s.title.clone()).unwrap_or_default();
-                format!("Reply to {}", name.split_whitespace().next().unwrap_or(&name))
-            }
-        };
+        let name = self.sections.get(self.section).map(|s| s.title.clone()).unwrap_or_default();
+        let placeholder = signal_backend::story_feed::reply_placeholder(&story, &name);
         self.reply_placeholder = placeholder.into();
         cx.notify();
     }
@@ -292,11 +248,9 @@ impl StoryViewer {
                 if attachment.content_type.starts_with("video/") {
                     let player = self.video.as_ref().filter(|v| v.story == story.id)?;
                     let seconds = player.player.duration();
-                    (seconds > 0.).then(|| seconds.min(MAX_SECONDS))
-                } else if caption.is_empty() {
-                    Some(DEFAULT_SECONDS)
+                    (seconds > 0.).then(|| signal_backend::story_feed::video_seconds(seconds))
                 } else {
-                    Some(text_seconds(caption, false))
+                    Some(signal_backend::story_feed::photo_seconds(caption))
                 }
             }
         }
@@ -463,11 +417,7 @@ impl StoryViewer {
                     ),
                     _ => None,
                 };
-                let caption: String = if caption.chars().count() > CAPTION_LENGTH {
-                    caption.chars().take(CAPTION_LENGTH).chain("…".chars()).collect()
-                } else {
-                    caption.clone()
-                };
+                let caption = signal_backend::story_feed::short_caption(caption);
                 frame
                     .relative()
                     .flex()
@@ -517,7 +467,7 @@ impl StoryViewer {
                     .py_8()
                     .text_center()
                     .text_color(dim)
-                    .child("Enable view receipts to see who’s viewed your stories. Open the Signal app on your mobile device and navigate to Settings > Stories.")
+                    .child(signal_backend::story_feed::VIEWS_OFF_TEXT)
                     .into_any_element(),
             )
         } else if story.views.is_empty() {
@@ -562,11 +512,7 @@ impl StoryViewer {
                             None => "You".to_owned(),
                             Some(sid) => reply.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| name_of(sid)),
                         };
-                        let body = match &reply.emoji {
-                            _ if reply.deleted => "This message was deleted.".to_owned(),
-                            Some(emoji) => format!("Reacted to the story {emoji}"),
-                            None => reply.body.clone(),
-                        };
+                        let body = signal_backend::story_feed::reply_body(reply);
                         let key = format!("story-reply-{}-{}", reply.author.as_deref().unwrap_or("me"), reply.sent_at);
                         let (state, story_id, author, sent_at) = (self.state.clone(), story.id, reply.author.clone(), reply.sent_at);
                         // Desktop's "Delete for everyone" is for ours, in a
@@ -685,7 +631,7 @@ impl StoryViewer {
                 div()
                     .text_sm()
                     .text_color(Hsla { a: 0.7, ..white })
-                    .child("You can\u{2019}t reply to this story because you\u{2019}re no longer a member of this group.")
+                    .child(signal_backend::story_feed::NOT_A_MEMBER_TEXT)
                     .into_any_element(),
             );
         }
@@ -862,11 +808,7 @@ impl gpui_kit::Render for StoryViewer {
                     // A group's: Desktop's "Reply to Group", opening its
                     // replies and the reply box.
                     .when(theirs && story.group.is_some(), |d| {
-                        let label = if story.replies.is_empty() {
-                            "Reply to Group".to_owned()
-                        } else {
-                            format!("Reply to Group · {}", replies_text(story.replies.len()))
-                        };
+                        let label = signal_backend::story_feed::group_replies_text(story.replies.len());
                         d.child(
                             div()
                                 .id("story-group-replies")
@@ -903,26 +845,5 @@ impl gpui_kit::Render for StoryViewer {
             )
             .when_some(self.views_open, |d, tab| d.child(self.render_views(&story, tab, cx)))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn text_stories_show_for_desktops_time() {
-        use super::text_seconds;
-        assert_eq!(text_seconds("short", false), 5.);
-        assert_eq!(text_seconds(&"x".repeat(16), false), 6.);
-        assert_eq!(text_seconds(&"x".repeat(45), false), 7.);
-        assert_eq!(text_seconds("short", true), 7., "a link adds two");
-    }
-
-    #[test]
-    fn our_stories_say_views_and_replies_as_desktop_does() {
-        use super::views_button_text;
-        assert_eq!(views_button_text(0, 0, true), "0 views");
-        assert_eq!(views_button_text(1, 1, true), "1 view 1 reply");
-        assert_eq!(views_button_text(3, 0, false), "Views off");
-        assert_eq!(views_button_text(3, 2, false), "2 replies", "replies take the place of Views off");
     }
 }

@@ -32,29 +32,12 @@ impl NavTab {
 
 /// Settings key: the tabs are hidden (Desktop's `navTabsCollapsed`).
 const NAV_COLLAPSED_SETTING: &str = "nav_tabs_collapsed";
-const ADMIN_DELETE_EDUCATION_SETTING: &str = "admin_delete_education_seen";
+const ADMIN_DELETE_EDUCATION_SETTING: &str = signal_backend::message_actions::SETTING_ADMIN_DELETE_EDUCATION_SEEN;
 /// Settings key: chats whose stories are hidden (JSON conversation ids).
 const HIDDEN_STORIES_SETTING: &str = signal_backend::SETTING_HIDDEN_STORIES;
 
 /// A person's or group's stories, for the list and the viewer.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StoryGroup {
-    pub chat: ConversationId,
-    pub title: String,
-    /// Oldest first.
-    pub stories: Vec<signal_store::Story>,
-    pub hidden: bool,
-}
-
-impl StoryGroup {
-    pub fn unread(&self) -> bool {
-        self.stories.iter().any(|s| !s.read)
-    }
-
-    pub fn latest(&self) -> i64 {
-        self.stories.last().map_or(0, |s| s.sent_at)
-    }
-}
+pub use signal_backend::story_feed::StoryGroup;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Screen {
@@ -565,20 +548,14 @@ pub type PickedReminder =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<(ConversationId, signal_store::ReminderData)>> + Send>>;
 
 /// What a new message says about us, for notifications in muted chats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Mentions {
-    pub mentions_me: bool,
-    pub replies_to_me: bool,
-}
+pub use signal_backend::notifications::Mentions;
 
-/// Desktop's `isAllowedByConversation` for a muted chat: never a 1:1
-/// chat; in a group, a mention or a reply to us when those notify while
-/// muted (on by default).
+/// Desktop's `isAllowedByConversation` for a muted chat
+/// (`signal_backend::notifications::allowed_while_muted`), as the settings
+/// tests check it with the app's prefs.
+#[cfg(test)]
 pub(crate) fn allowed_while_muted(direct: bool, mentions: Mentions, prefs: &crate::prefs::Prefs) -> bool {
-    use signal_backend::AccountSetting;
-    !direct
-        && ((mentions.mentions_me && prefs.flag(AccountSetting::NotifyMentionsIfMuted))
-            || (mentions.replies_to_me && prefs.flag(AccountSetting::NotifyRepliesIfMuted)))
+    signal_backend::notifications::allowed_while_muted(direct, mentions, |setting| prefs.flag(setting))
 }
 
 /// Desktop's `getConversationInDirection`
@@ -798,24 +775,16 @@ impl AppState {
         });
         cx.spawn(async move |this, cx| {
             let Ok((Some(chat), Some(message))) = query.await else { return };
-            // Read meanwhile (on another device): its chat's sweep may be done.
-            if message.is_read {
+            // Not if read meanwhile (on another device: its chat's sweep may
+            // be done), blocked or muted.
+            let Some((title, body)) =
+                signal_backend::notifications::message_notification(&chat, &message, mentions, setting, |s| prefs.flag(s))
+            else {
                 return;
-            }
-            let direct = chat.kind != signal_store::ConversationKind::Group;
-            if chat.blocked || (chat.muted && !allowed_while_muted(direct, mentions, &prefs)) {
-                return;
-            }
+            };
             let sound = prefs.on(crate::prefs::Toggle::NotificationSounds);
             let _ = this.update(cx, |this, _| {
                 let Some(notifier) = this.notifier.clone() else { return };
-                let sender = message.author_name.clone().unwrap_or_else(|| "Unknown".into());
-                let group = (chat.kind == signal_store::ConversationKind::Group).then_some(chat.title.as_str());
-                let sender = if group.is_some() { sender } else { chat.title.clone() };
-                // Desktop shows a request's notifications without what it
-                // says (`getNotificationTextForMessage`).
-                let preview = if chat.accepted { notification_preview(&message) } else { "Message Request".into() };
-                let (title, body) = setting.text(&sender, group, &preview);
                 let id = message_notification_id(&chat.id, message_id);
                 notifier.post(&crate::notifications::Notification {
                     id: &id,
@@ -1590,12 +1559,7 @@ impl AppState {
             // Desktop's toasts for a spam report (`ToastType.ReportedSpam`
             // and `ReportedSpamAndBlocked`).
             Event::MessageRequestAnswered { answer, .. } => {
-                let toast = match answer {
-                    signal_store::MessageRequestResponse::Spam => Some("Reported as spam."),
-                    signal_store::MessageRequestResponse::BlockAndSpam => Some("Reported as spam and blocked."),
-                    _ => None,
-                };
-                if let Some(toast) = toast {
+                if let Some(toast) = signal_backend::chat_actions::answered_toast(answer) {
                     cx.emit(AppEvent::Info(toast.into()));
                 }
                 self.reload_conversations(cx);
@@ -1805,7 +1769,7 @@ impl AppState {
         let read = self.backend.spawn(async move {
             Ok::<_, signal_store::Error>((
                 db.setting(signal_backend::SETTING_IMAGE_OPTIMIZATION).await?,
-                db.setting(RECENT_STICKERS_SETTING).await?,
+                db.setting(signal_backend::stickers::RECENT_STICKERS_SETTING).await?,
                 db.setting(signal_backend::SETTING_GIPHY_API_KEY).await?,
                 db.setting(crate::notifications::NotificationSetting::KEY).await?,
                 db.setting(NAV_COLLAPSED_SETTING).await?,
@@ -1849,7 +1813,7 @@ impl AppState {
                 this.notification_setting = crate::notifications::NotificationSetting::from_setting(notifications.as_deref());
                 this.has_giphy_key |= giphy.is_some_and(|k| !k.trim().is_empty());
                 this.image_optimization = signal_backend::media::Optimization::from_setting(optimization.as_deref());
-                this.recent_stickers = recents.as_deref().map(parse_recent_stickers).unwrap_or_default();
+                this.recent_stickers = recents.as_deref().map(signal_backend::stickers::parse_recent_stickers).unwrap_or_default();
                 cx.notify();
             });
         })
@@ -2706,15 +2670,7 @@ impl AppState {
     /// Desktop's `isGroupInStoryMode`: a group we're in whose story is on
     /// the list, always or (by default) while it has stories up.
     pub fn group_in_story_mode(&self, group: &Conversation) -> bool {
-        use signal_store::StorySendMode;
-        if group.kind != signal_store::ConversationKind::Group || group.left || group.ended {
-            return false;
-        }
-        match self.story_send_mode(&group.id) {
-            StorySendMode::Always => true,
-            StorySendMode::Never => false,
-            StorySendMode::IfActive => self.stories.iter().any(|s| s.group.as_ref() == Some(&group.id)),
-        }
+        signal_backend::story_feed::group_in_story_mode(group, self.story_send_mode(&group.id), &self.stories)
     }
 
     /// The group stories we can post to (Desktop's `getGroupStories`), by
@@ -2779,46 +2735,16 @@ impl AppState {
         .detach();
     }
 
-    /// The chat a story belongs to in the list: its group, else its author
-    /// (`None` for ours).
-    pub fn story_chat(story: &signal_store::Story) -> Option<ConversationId> {
-        story.group.clone().or_else(|| story.author.as_deref().map(ConversationId::direct))
-    }
-
     /// The stories by who posted them (Desktop's `getStories`): one entry
     /// per person or group, its stories oldest first; unviewed first, then
     /// newest. Ours aren't included.
     pub fn story_groups(&self) -> Vec<StoryGroup> {
-        let mut groups: Vec<StoryGroup> = Vec::new();
-        for story in self.stories.iter().filter(|s| s.author.is_some()) {
-            let Some(chat) = Self::story_chat(story) else { continue };
-            match groups.iter_mut().find(|g| g.chat == chat) {
-                Some(group) => group.stories.push(story.clone()),
-                None => {
-                    let title = match &story.group {
-                        Some(group) => self.conversation(group).map(|c| c.title.clone()).unwrap_or_default(),
-                        None => self
-                            .conversation(&chat)
-                            .map(|c| c.title.clone())
-                            .or_else(|| story.author_name.clone())
-                            .unwrap_or_default(),
-                    };
-                    groups.push(StoryGroup { hidden: self.hidden_stories.contains(&chat), chat, title, stories: vec![story.clone()] });
-                }
-            }
-        }
-        for group in &mut groups {
-            group.stories.sort_by_key(|s| s.sent_at);
-        }
-        groups.sort_by_key(|g| (!g.unread(), std::cmp::Reverse(g.latest())));
-        groups
+        signal_backend::story_feed::story_groups(&self.stories, &self.hidden_stories, |chat| self.conversation(chat).map(|c| c.title.clone()))
     }
 
     /// Our own stories still up, oldest first.
     pub fn my_stories(&self) -> Vec<signal_store::Story> {
-        let mut mine: Vec<_> = self.stories.iter().filter(|s| s.author.is_none()).cloned().collect();
-        mine.sort_by_key(|s| s.sent_at);
-        mine
+        signal_backend::story_feed::my_stories(&self.stories)
     }
 
     /// Opens the story viewer at a person's or group's stories (`None`:
@@ -2837,15 +2763,12 @@ impl AppState {
     /// it, opens the creator.
     pub fn create_media_story(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let content_type = signal_backend::media::content_type_for_file(&name).to_owned();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => return self.report_error(format!("Couldn't read {name}: {error}"), cx),
         };
-        if !content_type.starts_with("image/") && !content_type.starts_with("video/") {
-            return self.report_error("A story can be a photo or a video.", cx);
-        }
-        if let Some(problem) = crate::views::story_creator::story_file_problem(&bytes, &content_type) {
+        let content_type = signal_backend::story_feed::story_file_type(&name, &bytes);
+        if let Some(problem) = signal_backend::story_feed::story_file_problem(&bytes, &content_type) {
             return self.report_error(problem, cx);
         }
         cx.emit(AppEvent::CreateStory(Some((std::sync::Arc::new(bytes), content_type, path))));
@@ -2854,13 +2777,7 @@ impl AppState {
     /// Desktop's Stories tab badge (`getStoriesNotificationCount`): chats
     /// with an unviewed story, not hidden.
     pub fn unread_story_chats(&self) -> usize {
-        let mut chats = std::collections::HashSet::new();
-        for story in self.stories.iter().filter(|s| !s.read && s.author.is_some()) {
-            if let Some(chat) = Self::story_chat(story).filter(|c| !self.hidden_stories.contains(c)) {
-                chats.insert(chat);
-            }
-        }
-        chats.len()
+        signal_backend::story_feed::unread_story_chats(&self.stories, &self.hidden_stories)
     }
 
     /// Desktop's Chats tab badge: unread messages, and chats marked unread.
@@ -2945,13 +2862,10 @@ impl AppState {
         quote: Option<i64>,
         cx: &mut Context<Self>,
     ) {
-        let key = (pack.id.clone(), sticker.id);
-        self.recent_stickers.retain(|k| *k != key);
-        self.recent_stickers.insert(0, key);
-        self.recent_stickers.truncate(MAX_RECENT_STICKERS);
-        let value = format_recent_stickers(&self.recent_stickers);
+        signal_backend::stickers::note_recent_sticker(&mut self.recent_stickers, &pack.id, sticker.id);
+        let value = signal_backend::stickers::format_recent_stickers(&self.recent_stickers);
         let db = self.backend.db().clone();
-        let save = self.backend.spawn(async move { db.set_setting(RECENT_STICKERS_SETTING, &value).await });
+        let save = self.backend.spawn(async move { db.set_setting(signal_backend::stickers::RECENT_STICKERS_SETTING, &value).await });
         cx.background_spawn(async move {
             let _ = save.await;
         })
@@ -3927,28 +3841,7 @@ fn message_notification(chat: &ConversationId, id: &str) -> Option<i64> {
 }
 
 fn notification_preview(message: &signal_store::Message) -> String {
-    // Desktop's "📊 Poll: …" (`getNotificationDataForMessage`).
-    if let Some(poll) = &message.poll {
-        return signal_store::poll_preview(&poll.question);
-    }
-    if let Some(view_once) = message.view_once {
-        return signal_store::view_once_preview(view_once, message.attachments.first()).into();
-    }
-    if let Some(content) = &message.content {
-        let sender = (message.direction == signal_store::Direction::Incoming)
-            .then(|| message.author_name.clone().unwrap_or_else(|| "Unknown contact".into()));
-        return signal_store::content_preview(content, sender.as_deref(), None);
-    }
-    if !message.body.is_empty() {
-        // Spoilers stay hidden (Desktop shows "■■■■").
-        let body = signal_store::hide_spoilers(&message.body, &message.styles);
-        let text: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        return text.chars().take(300).collect();
-    }
-    match message.attachments.first() {
-        Some(a) => signal_store::attachment_preview(a).into(),
-        None => "New Message".into(),
-    }
+    signal_backend::notifications::preview(message)
 }
 
 pub fn new_state(backend: Backend, cx: &mut gpui_kit::App) -> Entity<AppState> {
@@ -3958,32 +3851,6 @@ pub fn new_state(backend: Backend, cx: &mut gpui_kit::App) -> Entity<AppState> {
 /// The incoming call notification's id (one call at a time).
 const INCOMING_CALL_NOTIFICATION: &str = "incoming-call";
 
-const RECENT_STICKERS_SETTING: &str = "stickers.recent";
-/// Desktop keeps a row or so of recent stickers.
-const MAX_RECENT_STICKERS: usize = 8;
-
-/// `hex(pack):id,hex(pack):id`.
-fn format_recent_stickers(recents: &[(Vec<u8>, u32)]) -> String {
-    recents
-        .iter()
-        .map(|(pack, id)| format!("{}:{id}", pack.iter().map(|b| format!("{b:02x}")).collect::<String>()))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn parse_recent_stickers(value: &str) -> Vec<(Vec<u8>, u32)> {
-    value
-        .split(',')
-        .filter_map(|item| {
-            let (pack, id) = item.split_once(':')?;
-            let pack = (0..pack.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(pack.get(i..i + 2)?, 16).ok())
-                .collect::<Option<Vec<u8>>>()?;
-            Some((pack, id.parse().ok()?))
-        })
-        .collect()
-}
 
 
 #[cfg(test)]
@@ -4037,18 +3904,9 @@ mod notification_id_tests {
     }
 }
 
-/// What a chat adds to the unread badges, as Desktop's `countUnreadStats`:
-/// its unread messages, or one when it's marked unread; nothing when it's
-/// muted, a group we left, or blocked (`_canCountConversation`, which skips
-/// blocked chats from commit e0b7792).
-pub(crate) fn badge_count(chat: &signal_store::Conversation) -> u32 {
-    // The deleted-account chat can't be opened to read (Desktop always
-    // mutes it, commit 66e6083).
-    if chat.muted || chat.left || chat.blocked || chat.id.is_deleted_account() {
-        return 0;
-    }
-    if chat.unread_count > 0 { chat.unread_count } else { u32::from(chat.marked_unread) }
-}
+/// What a chat adds to the unread badges (shared with the terminal app's
+/// rail).
+pub(crate) use signal_backend::chat_actions::badge_count;
 
 #[cfg(test)]
 mod badge_tests {
@@ -4094,18 +3952,6 @@ mod reserved_tests {
         state.update(cx, |s, cx| s.select(Some(ConversationId::signal()), cx));
         assert!(state.read_with(cx, |s, _| s.selected == Some(ConversationId::signal())));
         backend.shutdown();
-    }
-}
-
-#[cfg(test)]
-mod sticker_tests {
-    use super::*;
-
-    #[test]
-    fn recent_stickers_round_trip() {
-        let recents = vec![(vec![0xde, 0x70], 3), (vec![0x01], 12)];
-        assert_eq!(parse_recent_stickers(&format_recent_stickers(&recents)), recents);
-        assert_eq!(parse_recent_stickers("junk,zz:1,ab:x"), vec![]);
     }
 }
 

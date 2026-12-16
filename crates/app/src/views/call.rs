@@ -448,12 +448,7 @@ impl CallView {
             // lets people in (Desktop's `CallingLobby`).
             _ if let Some(link) = &link => {
                 let me = self.state.read(cx).account.as_ref().map(|a| a.aci.clone()).unwrap_or_default();
-                let mut here: Vec<String> = Vec::new();
-                for aci in lobby.peek.iter().flatten().filter(|a| **a != me) {
-                    if !here.contains(aci) {
-                        here.push(aci.clone());
-                    }
-                }
+                let here = signal_backend::call_text::others_in_call(lobby.peek.as_deref().unwrap_or_default(), &me);
                 let asks = link.as_ref().is_some_and(|l| !l.is_admin() && l.restrictions == signal_store::CallLinkRestrictions::AdminApproval);
                 let note = if here.is_empty() {
                     String::new()
@@ -464,24 +459,10 @@ impl CallView {
             }
             (Some(chat), peek) if chat.id.as_group().is_some() => {
                 let me = self.state.read(cx).account.as_ref().map(|a| a.aci.clone()).unwrap_or_default();
-                let mut here: Vec<String> = Vec::new();
-                for aci in peek.iter().flatten().filter(|a| **a != me) {
-                    if !here.contains(aci) {
-                        here.push(aci.clone());
-                    }
-                }
-                let others: Vec<String> = chat.members.iter().filter(|a| **a != me).cloned().collect();
-                if !here.is_empty() {
-                    let names: Vec<String> = here.iter().map(|a| self.name(a)).collect();
-                    (in_this_call(&names), "Join")
-                } else if peek.is_none() {
-                    (String::new(), "Start")
-                } else if others.len() < MAX_RING_SIZE {
-                    let names: Vec<String> = others.iter().map(|a| self.name(a)).collect();
-                    (format!("Signal will ring {}", name_list(&names)), "Start")
-                } else {
-                    ("Members of this group will be notified".to_owned(), "Start")
-                }
+                let here: Vec<String> =
+                    signal_backend::call_text::others_in_call(peek.as_deref().unwrap_or_default(), &me).iter().map(|a| self.name(a)).collect();
+                let others: Vec<String> = chat.members.iter().filter(|a| **a != me).map(|a| self.name(a)).collect();
+                signal_backend::call_text::group_lobby(&here, peek.is_some(), &others)
             }
             _ => (format!("Signal will ring {title}"), "Start"),
         };
@@ -1429,24 +1410,7 @@ const SPEAKER_STRIP: usize = 6;
 
 /// A call's length: "0:42", "12:05", "1:02:03".
 /// Desktop rings groups of up to this many members.
-const MAX_RING_SIZE: usize = 16;
-
-/// "Ana", "Ana and Leo", "Ana, Leo and 2 others" (Desktop's lobby).
-fn name_list(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, c] => format!("{a}, {b} and {c}"),
-        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
-    }
-}
-
-/// "Ana is in this call", "Ana and Leo are in this call".
-fn in_this_call(names: &[String]) -> String {
-    let verb = if names.len() == 1 { "is" } else { "are" };
-    format!("{} {verb} in this call", name_list(names))
-}
+use signal_backend::call_text::in_this_call;
 
 pub fn duration(millis: i64) -> String {
     let total = (millis.max(0) / 1000) as u64;
@@ -1648,15 +1612,6 @@ mod tests {
         assert!(state.read_with(cx, |s, _| s.lobby.is_some()));
         first.shutdown();
         second.shutdown();
-    }
-
-    #[test]
-    fn lobby_names_read_like_desktop() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::in_this_call(&names(&["Ana"])), "Ana is in this call");
-        assert_eq!(super::in_this_call(&names(&["Ana", "Leo"])), "Ana and Leo are in this call");
-        assert_eq!(super::name_list(&names(&["Ana", "Leo", "Maya"])), "Ana, Leo and Maya");
-        assert_eq!(super::name_list(&names(&["Ana", "Leo", "Maya", "Sam"])), "Ana, Leo and 2 others");
     }
 
     #[test]

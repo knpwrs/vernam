@@ -11,23 +11,11 @@ use signal_store::{Conversation, ConversationId, ConversationKind};
 
 use crate::state::AppState;
 
-const HOUR_MS: i64 = 60 * 60 * 1000;
-/// Desktop's mute choices ("Until…" with a date picker isn't here yet).
-pub(crate) const MUTE_FOR: [(&str, i64); 4] =
-    [("1 hour", HOUR_MS), ("8 hours", 8 * HOUR_MS), ("1 day", 24 * HOUR_MS), ("1 week", 7 * 24 * HOUR_MS)];
-
-/// Desktop's timer choices (`DEFAULT_DURATIONS_IN_SECONDS`).
-pub(crate) const TIMER_CHOICES: [u32; 8] = [0, 4 * WEEK, WEEK, DAY, 8 * HOUR, HOUR, 5 * MINUTE, 30];
-const MINUTE: u32 = 60;
-const HOUR: u32 = 60 * MINUTE;
-const DAY: u32 = 24 * HOUR;
-const WEEK: u32 = 7 * DAY;
-
+pub(crate) use signal_backend::chat_actions::{MUTE_FOR, TIMER_CHOICES};
 pub use signal_backend::notice_text::format_timer_long;
 
+use signal_backend::chat_actions::{CUSTOM_TIME_RANGES as UNIT_RANGES, is_unread};
 use signal_backend::notice_text::TIMER_UNITS as UNITS;
-/// Desktop's custom-time ranges per unit (the upper bound is exclusive).
-const UNIT_RANGES: [(u32, u32); 5] = [(1, 60), (1, 60), (1, 24), (1, 7), (1, 5)];
 
 /// The custom time being picked: a count of one unit.
 struct CustomTime {
@@ -165,10 +153,7 @@ pub fn build(
 
     // The Signal chat (release notes) has no timer or settings, as Desktop's.
     let signal = conversation.id.is_signal();
-    // Groups: only people allowed to edit the group's details.
-    // Desktop's `canChangeTimer`: not in an ended group either.
-    let timer_locked = signal || conversation.blocked || conversation.left || conversation.ended || (group && !conversation.can_edit_info);
-    let menu = if timer_locked {
+    let menu = if signal_backend::chat_actions::timer_locked(conversation) {
         menu
     } else {
         let (state, id, current) = (state.clone(), id.clone(), conversation.expire_timer);
@@ -309,21 +294,12 @@ pub fn confirm_block(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (heading, body, ok) = match (block, group) {
-        (true, false) => (format!("Block {title}?"), "Blocked people won't be able to call you or send you messages.", "Block"),
-        (true, true) => (
-            format!("Block {title}?"),
-            "You will no longer receive messages or updates from this group and members won't be able to add you to this group again.",
-            "Block",
-        ),
-        (false, false) => (format!("Unblock {title}?"), "You will be able to message and call each other.", "Unblock"),
-        (false, true) => (format!("Unblock {title}?"), "Group members will be able to add you to this group again.", "Unblock"),
-    };
+    let signal_backend::chat_actions::Confirmation { title: heading, body, ok } = signal_backend::chat_actions::block_chat(title, group, block);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (state, conversation) = (state.clone(), conversation.clone());
         alert
             .title(heading.clone())
-            .description(body)
+            .description(body.clone())
             .confirm()
             .ok_text(ok)
             .ok_variant(if block { ButtonVariant::Danger } else { ButtonVariant::Primary })
@@ -335,28 +311,16 @@ pub fn confirm_block(
     });
 }
 
-/// Desktop's `isConversationUnread`: marked unread, or anything unread.
-pub(crate) fn is_unread(conversation: &Conversation) -> bool {
-    unread(conversation.marked_unread, conversation.unread_count)
-}
-
-fn unread(marked_unread: bool, unread_count: u32) -> bool {
-    marked_unread || unread_count > 0
-}
-
 /// Desktop's "Delete chat?": gone here and from your other devices.
 pub fn confirm_delete_chat(state: Entity<AppState>, conversation: ConversationId, group: bool, window: &mut Window, cx: &mut App) {
+    let asked = signal_backend::chat_actions::delete_chat(group);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (state, conversation) = (state.clone(), conversation.clone());
         alert
-            .title("Delete chat?")
-            .description(if group {
-                "All messages in this chat will be deleted from all your devices. You will still be a member of this group."
-            } else {
-                "All messages in this chat will be deleted from all your devices."
-            })
+            .title(asked.title.clone())
+            .description(asked.body.clone())
             .confirm()
-            .ok_text("Delete")
+            .ok_text(asked.ok)
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, window, cx| {
                 state.read(cx).send(Command::DeleteConversation { conversation: conversation.clone() });
@@ -370,18 +334,8 @@ pub fn confirm_delete_chat(state: Entity<AppState>, conversation: ConversationId
 mod tests {
     use super::*;
 
-    #[test]
-    fn timer_labels_match_desktop() {
-        let labels: Vec<String> = TIMER_CHOICES.iter().map(|s| format_timer_long(*s)).collect();
-        assert_eq!(labels, ["Off", "4 weeks", "1 week", "1 day", "8 hours", "1 hour", "5 minutes", "30 seconds"]);
-    }
-
-    #[test]
-    fn unread_chats_offer_mark_as_read() {
-        assert!(!unread(false, 0));
-        assert!(unread(true, 0));
-        assert!(unread(false, 2));
-    }
+    const DAY: u32 = 24 * 60 * 60;
+    const WEEK: u32 = 7 * DAY;
 
     #[test]
     fn custom_time_starts_from_the_current_timer_and_stays_in_range() {

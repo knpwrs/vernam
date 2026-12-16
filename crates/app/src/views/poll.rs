@@ -82,22 +82,7 @@ pub fn status_text(poll: &Poll) -> &'static str {
     }
 }
 
-/// The options our vote names after clicking option `index` to `checked`
-/// (Desktop's `handlePollOptionClicked`): starting from what shows as
-/// chosen (the vote still sending, else the one sent), a single-choice
-/// poll drops the rest.
-pub fn vote_after_click(tally: &PollTally, allow_multiple: bool, index: u32, checked: bool) -> Vec<u32> {
-    let mut chosen: BTreeSet<u32> = tally.chosen().clone();
-    if checked {
-        if !allow_multiple {
-            chosen.clear();
-        }
-        chosen.insert(index);
-    } else {
-        chosen.remove(&index);
-    }
-    chosen.into_iter().collect()
-}
+pub use signal_store::vote_after_click;
 
 /// The poll inside its bubble. `fg` is the bubble's text color and
 /// `secondary` its quieter one; `can_vote` is false where we can't send
@@ -699,23 +684,6 @@ pub fn submit(form: &Entity<PollForm>, conversation: &ConversationId, cx: &mut A
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, VisualTestContext};
-
-    #[test]
-    fn clicking_an_option_follows_desktop() {
-        let mut poll = Poll::new("Q".into(), vec!["A".into(), "B".into(), "C".into()], false);
-        let vote = |options: Vec<u32>, vote_count| signal_store::PollVote { author: None, options, vote_count, sent_at: 1, ..Default::default() };
-        poll.apply_vote(vote(vec![0], 1), signal_store::VoteSource::Sync);
-        let tally = poll.tally();
-        // Single choice: another option replaces ours; unchecking clears it.
-        assert_eq!(vote_after_click(&tally, false, 1, true), [1]);
-        assert_eq!(vote_after_click(&tally, false, 0, false), Vec::<u32>::new());
-        // Multiple: they add up.
-        assert_eq!(vote_after_click(&tally, true, 2, true), [0, 2]);
-        // A vote still sending is what we build on.
-        poll.allow_multiple = true;
-        poll.apply_vote(vote(vec![2], 2), signal_store::VoteSource::ThisDevice);
-        assert_eq!(vote_after_click(&poll.tally(), true, 1, true), [1, 2]);
-    }
 
     #[gpui_kit::test]
     fn the_new_poll_form_grows_and_checks_like_desktops(cx: &mut TestAppContext) {

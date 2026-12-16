@@ -18,7 +18,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, px};
 use signal_backend::Command;
-use signal_backend::group_admin::{LinkChange, Permission};
+use signal_backend::group_actions::{self, PermissionKind};
+use signal_backend::group_admin::LinkChange;
 use signal_store::{Conversation, ConversationId, ConversationKind, Membership};
 
 use crate::state::AppState;
@@ -59,7 +60,7 @@ fn current(state: &Entity<AppState>, id: &ConversationId, cx: &App) -> Option<Co
 
 /// Whether we're an admin of a group we're in.
 pub(crate) fn we_are_admin(conversation: &Conversation, me: &str) -> bool {
-    !conversation.left && !conversation.ended && conversation.admins.iter().any(|a| a == me)
+    group_actions::we_are_admin(conversation, me)
 }
 
 fn confirm(
@@ -102,28 +103,20 @@ pub fn open_member(state: Entity<AppState>, group: ConversationId, member: Strin
 /// and they're a member.
 pub fn member_actions(state: &Entity<AppState>, chat: &Conversation, member: &str, name: &str, cx: &App) -> Vec<AnyElement> {
     let me = our_aci(state, cx);
-    if !(we_are_admin(chat, &me) && chat.members.iter().any(|m| m == member) && member != me) {
+    if !group_actions::can_manage_member(chat, &me, member) {
         return Vec::new();
     }
     let is_admin = chat.admins.iter().any(|a| a == member);
     let (admin_state, admin_group, admin_member, admin_name) = (state.clone(), chat.id.clone(), member.to_owned(), name.to_owned());
-    let labels_go = label_goes_with_admin(chat, member);
+    let labels_go = group_actions::label_goes_with_admin(chat, member);
     let toggle = Button::new("member-toggle-admin")
         .label(if is_admin { "Remove as admin" } else { "Make admin" })
         .outline()
         .small()
         .on_click(move |_, window, cx| {
-            let description = if is_admin {
-                let mut text = format!("Remove {admin_name} as group admin?");
-                if labels_go {
-                    text.push_str(" This will also clear their member label.");
-                }
-                text
-            } else {
-                format!("{admin_name} will be able to edit this group and its members.")
-            };
+            let asked = group_actions::toggle_admin(&admin_name, is_admin, labels_go);
             let (state, group, member) = (admin_state.clone(), admin_group.clone(), admin_member.clone());
-            confirm(None, description, if is_admin { "Remove as admin" } else { "Make admin" }, false, window, cx, move |window, cx| {
+            confirm(None, asked.body, asked.ok, false, window, cx, move |window, cx| {
                 state.read(cx).send(Command::SetGroupAdmin { conversation: group.clone(), member: member.clone(), admin: !is_admin });
                 window.close_all_dialogs(cx);
             });
@@ -136,12 +129,6 @@ pub fn member_actions(state: &Entity<AppState>, chat: &Conversation, member: &st
     vec![div().pt_2().flex().gap_2().child(toggle).child(remove).into_any_element()]
 }
 
-/// Desktop's `buildModifyMemberRoleChange`: an admin's label goes with the
-/// role when only admins may have labels.
-fn label_goes_with_admin(chat: &Conversation, member: &str) -> bool {
-    chat.admins.iter().any(|a| a == member) && chat.member_labels.contains_key(member) && chat.group_state.labels_admins_only
-}
-
 /// Desktop's `RemoveGroupMemberConfirmationDialog`.
 pub fn confirm_remove(
     state: Entity<AppState>,
@@ -152,38 +139,27 @@ pub fn confirm_remove(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let description = if with_link {
-        format!("Remove \"{name}\" from the group? They will not be able to rejoin via the group link.")
-    } else {
-        format!("Remove \"{name}\" from the group?")
-    };
-    confirm(None, description, "Remove from group", true, window, cx, move |window, cx| {
+    let asked = group_actions::remove_member(name, with_link);
+    confirm(None, asked.body, asked.ok, true, window, cx, move |window, cx| {
         state.read(cx).send(Command::RemoveFromGroup { conversation: group.clone(), service_id: member.clone() });
         window.close_all_dialogs(cx);
     });
 }
 
 /// "All members" or "Only Admins", as Desktop's permission selects offer.
-fn access_choice(
-    id: &'static str,
-    admins_only: bool,
-    state: &Entity<AppState>,
-    group: &ConversationId,
-    permission: impl Fn(bool) -> Permission + 'static,
-) -> impl IntoElement {
-    let permission = std::rc::Rc::new(permission);
+fn access_choice(id: &'static str, admins_only: bool, state: &Entity<AppState>, group: &ConversationId, kind: PermissionKind) -> impl IntoElement {
     let option = |label: &'static str, value: bool| {
-        let (state, group, permission) = (state.clone(), group.clone(), permission.clone());
+        let (state, group) = (state.clone(), group.clone());
         let selector = format!("{id}-{}", if value { "admins" } else { "all" });
         let button = Button::new(SharedString::from(selector.clone())).label(label).small();
         let button = if admins_only == value { button.primary() } else { button.outline() };
         div().debug_selector(move || selector).child(button.on_click(move |_, _, cx| {
             if admins_only != value {
-                state.read(cx).send(Command::SetGroupPermission { conversation: group.clone(), permission: permission(value) });
+                state.read(cx).send(Command::SetGroupPermission { conversation: group.clone(), permission: kind.set(value) });
             }
         }))
     };
-    div().flex().gap_1().child(option("All members", false)).child(option("Only Admins", true))
+    div().flex().gap_1().child(option(group_actions::access_label(false), false)).child(option(group_actions::access_label(true), true))
 }
 
 /// Desktop's `GroupV2Permissions`: who may edit details, add people, and
@@ -192,45 +168,24 @@ pub fn open_permissions(state: Entity<AppState>, group: ConversationId, window: 
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let Some(chat) = current(&state, &group, cx) else { return dialog };
-        let g = &chat.group_state;
-        let row = |label: &'static str, info: &'static str, choice: AnyElement| {
+        let row = |kind: PermissionKind, id: &'static str| {
+            let (label, info) = kind.text();
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(div().text_xs().text_color(palette.text_secondary).child(info))
-                .child(choice)
+                .child(access_choice(id, kind.admins_only(&chat), &state, &group, kind))
         };
         dialog.title("Permissions").w(px(440.)).child(
             div()
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(row(
-                    "Who can add members",
-                    "Choose who can add members to this group.",
-                    access_choice("permission-add-members", g.members_admins_only, &state, &group, |admins_only| Permission::AddMembers {
-                        admins_only,
-                    })
-                    .into_any_element(),
-                ))
-                .child(row(
-                    "Who can edit group info",
-                    "Choose who can edit group name, photo, description, disappearing messages timer, and pinned messages.",
-                    access_choice("permission-edit-info", g.info_admins_only, &state, &group, |admins_only| Permission::EditInfo {
-                        admins_only,
-                    })
-                    .into_any_element(),
-                ))
-                .child(row(
-                    "Who can send messages",
-                    "Choose who can send messages to the group.",
-                    access_choice("permission-send", g.announcements_only, &state, &group, |admins_only| Permission::SendMessages {
-                        admins_only,
-                    })
-                    .into_any_element(),
-                )),
+                .child(row(PermissionKind::AddMembers, "permission-add-members"))
+                .child(row(PermissionKind::EditInfo, "permission-edit-info"))
+                .child(row(PermissionKind::SendMessages, "permission-send")),
         )
     });
 }
@@ -285,16 +240,8 @@ pub fn open_link(state: Entity<AppState>, group: ConversationId, window: &mut Wi
                     let reset = change(LinkChange::Reset);
                     d.child(Button::new("group-link-reset").label("Reset link").outline().small().on_click(move |_, window, cx| {
                         let reset = reset.clone();
-                        confirm(
-                            None,
-                            "Are you sure you want to reset the group link? People will no longer be able to join the group using the current link."
-                                .into(),
-                            "Reset link",
-                            false,
-                            window,
-                            cx,
-                            move |_, cx| reset(cx),
-                        );
+                        let asked = group_actions::reset_link();
+                        confirm(None, asked.body, asked.ok, false, window, cx, move |_, cx| reset(cx));
                     }))
                 }))
                 .when(admin, |d| {
@@ -310,12 +257,12 @@ pub fn open_link(state: Entity<AppState>, group: ConversationId, window: &mut Wi
                                     .min_w(px(0.))
                                     .flex()
                                     .flex_col()
-                                    .child(div().child("Require admin approval"))
+                                    .child(div().child(group_actions::APPROVAL_TITLE))
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(palette.text_secondary)
-                                            .child("Require an admin to approve new members joining via the group link"),
+                                            .child(group_actions::APPROVAL_INFO),
                                     ),
                             )
                             .child(div().debug_selector(|| "group-link-approval".into()).child(
@@ -375,15 +322,9 @@ pub fn open_requests(state: Entity<AppState>, group: ConversationId, window: &mu
             let answer = |approve: bool| {
                 let (state, group, member, name) = (state.clone(), group.clone(), request.aci.clone(), name.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                    let (description, ok) = if approve {
-                        (format!("Approve request from \"{name}\"?"), "Approve Request")
-                    } else if with_link {
-                        (format!("Deny request from \"{name}\"? They will not be able to request to join via the group link again."), "Deny Request")
-                    } else {
-                        (format!("Deny request from \"{name}\"?"), "Deny Request")
-                    };
+                    let asked = group_actions::answer_request(&name, approve, with_link);
                     let (state, group, member) = (state.clone(), group.clone(), member.clone());
-                    confirm(None, description, ok, !approve, window, cx, move |_, cx| {
+                    confirm(None, asked.body, asked.ok, !approve, window, cx, move |_, cx| {
                         state.read(cx).send(Command::AnswerJoinRequest { conversation: group.clone(), member: member.clone(), approve });
                     });
                 }
@@ -413,25 +354,15 @@ pub fn open_requests(state: Entity<AppState>, group: ConversationId, window: &mu
                         .label("Revoke")
                         .ghost()
                         .small()
-                        .on_click(revoke(vec![invite.service_id.clone()], format!("Revoke group invite for \"{name}\"?"))),
+                        .on_click(revoke(vec![invite.service_id.clone()], group_actions::revoke_invites(&name, 1, "").body)),
                 )
             })
         });
-        let mut by_inviter: Vec<(String, Vec<String>)> = Vec::new();
-        for invite in g.invites.iter().filter(|i| i.by != me) {
-            match by_inviter.iter_mut().find(|(by, _)| *by == invite.by) {
-                Some((_, list)) => list.push(invite.service_id.clone()),
-                None => by_inviter.push((invite.by.clone(), vec![invite.service_id.clone()])),
-            }
-        }
+        let by_inviter = group_actions::invites_by_others(&g.invites, &me);
         let others = by_inviter.into_iter().map(|(by, invitees)| {
             let name = name_in(&names, &by);
             let count = invitees.len();
-            let description = if count == 1 {
-                format!("Revoke group invite for \"{}\"?", name_in(&names, &invitees[0]))
-            } else {
-                format!("Revoke {count} invites sent by \"{name}\"?")
-            };
+            let description = group_actions::revoke_invites(&name_in(&names, &invitees[0]), count, &name).body;
             person_row(&by, name.clone())
                 .child(div().text_xs().text_color(palette.text_secondary).child(format!("Invited {count}")))
                 .when(admin, |d| {
@@ -457,22 +388,19 @@ pub fn open_requests(state: Entity<AppState>, group: ConversationId, window: &mu
                 .child(heading(format!("Requests ({})", g.requests.len())))
                 .children(requests)
                 .when(admin || !g.requests.is_empty(), |d| {
-                    d.child(info(format!("People on this list are attempting to join \"{}\" via the group link.", chat.title)))
+                    d.child(info(group_actions::requests_info(&chat.title)))
                 })
                 .child(heading(format!("Invites ({})", g.invites.len())))
                 .when(has_ours, |d| d.child(info("Invited by you".into())).children(ours))
                 .when(has_others, |d| d.child(info("Invited by others".into())).children(others))
-                .child(info(
-                    "Details about people invited to this group aren’t shown until they join. Invitees will only see messages after they join the group."
-                        .into(),
-                )),
+                .child(info(group_actions::INVITES_INFO.into())),
         )
     });
 }
 
 /// Desktop's admin view of "Requests & invites": how many are waiting.
 pub fn pending_count(chat: &Conversation) -> usize {
-    chat.group_state.requests.len() + chat.group_state.invites.len()
+    group_actions::pending_count(chat)
 }
 
 /// Desktop's avatar picker, at its most basic: pick an image file for the
@@ -620,14 +548,15 @@ fn open_admins(state: Entity<AppState>, admins: Vec<String>, window: &mut Window
 pub fn open_join(state: Entity<AppState>, preview: std::rc::Rc<signal_backend::GroupLinkPreview>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
-        let members = if preview.member_count == 1 { "1 member".to_owned() } else { format!("{} members", preview.member_count) };
+        let members = group_actions::member_count(preview.member_count);
+        let (prompt, join) = group_actions::join_prompt(preview.approval);
         let color = (preview.title.len() % 12) as u8;
         let (join_state, url) = (state.clone(), preview.url.clone());
         let footer = DialogFooter::new()
             .child(Button::new("group-join-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_all_dialogs(cx)))
             .child(
                 Button::new("group-join")
-                    .label(if preview.approval { "Request to Join" } else { "Join" })
+                    .label(join)
                     .primary()
                     .on_click(move |_, window, cx| {
                         join_state.read(cx).send(Command::JoinGroupLink { url: url.clone() });
@@ -649,11 +578,7 @@ pub fn open_join(state: Entity<AppState>, preview: std::rc::Rc<signal_backend::G
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(preview.title.clone()))
                     .child(div().text_sm().text_color(palette.text_secondary).child(format!("Group · {members}")))
                     .when_some(preview.description.clone(), |d, text| d.child(div().text_sm().child(text)))
-                    .child(div().text_sm().text_color(palette.text_secondary).child(if preview.approval {
-                        "An admin of this group must approve your request before you can join this group. When you request to join, your name and photo will be shared with its members."
-                    } else {
-                        "Do you want to join this group and share your name and photo with its members?"
-                    })),
+                    .child(div().text_sm().text_color(palette.text_secondary).child(prompt)),
             )
             .footer(footer)
     });
@@ -719,6 +644,7 @@ pub fn groups_in_common_section(state: &Entity<AppState>, aci: &str, palette: Pa
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, size};
+    use signal_backend::group_admin::Permission;
     use signal_backend::{Backend, Config};
 
     use super::*;

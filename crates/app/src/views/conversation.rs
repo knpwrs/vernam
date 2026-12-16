@@ -2741,9 +2741,8 @@ impl ConversationView {
 
         // A poll shows in place of its text (its body is the question).
         let poll = message.poll.as_ref().filter(|_| !message.deleted).map(|poll| {
-            let can_vote = !message.kept_deleted
-                && !self.id.is_signal()
-                && self.state.read(cx).conversation(&self.id).is_none_or(|c| !c.left && !c.blocked && !c.ended && c.accepted);
+            let can_vote = !self.id.is_signal()
+                && signal_backend::message_actions::can_vote_in(message, self.state.read(cx).conversation(&self.id));
             let secondary = if outgoing { meta_color } else { palette.text_secondary };
             crate::views::poll::render_poll(message, poll, outgoing, fg, secondary, can_vote, palette, cx.entity().downgrade(), self.state.clone())
         });
@@ -3068,7 +3067,7 @@ impl ConversationView {
         let ids: Vec<i64> = selected.iter().copied().collect();
         let chosen: Vec<Message> = self.messages.iter().filter(|m| selected.contains(&m.id)).cloned().collect();
         let note_to_self = self.note_to_self(cx);
-        let everyone = everyone_delete(&chosen, self.delete_chat(cx), now_millis());
+        let everyone = signal_backend::deletes::everyone(&chosen, self.delete_chat(cx), now_millis());
         let forwardable = !chosen.is_empty()
             && chosen.len() <= crate::views::forward::MAX_MESSAGES
             && chosen.iter().all(|m| !m.deleted);
@@ -5376,10 +5375,8 @@ fn message_menu(
     let id = message.id;
     let (state, note_to_self, chat, ended) =
         this.read_with(cx, |this, cx| (this.state.clone(), this.note_to_self(cx), this.delete_chat(cx), this.ended(cx)));
-    let everyone = everyone_delete(std::slice::from_ref(message), chat, now_millis());
-    let failed = message.direction == Direction::Outgoing
-        && matches!(message.status, DeliveryStatus::Failed | DeliveryStatus::PartialSent)
-        && !message.deleted;
+    let everyone = signal_backend::deletes::everyone(std::slice::from_ref(message), chat, now_millis());
+    let failed = signal_backend::message_actions::can_retry_send(message);
     let retry_delete = this.read_with(cx, |this, cx| this.can_retry_delete(message, cx));
     let with_view = |f: fn(&mut ConversationView, i64, &mut Window, &mut Context<ConversationView>)| {
         let view = view.clone();
@@ -5427,8 +5424,7 @@ fn message_menu(
                 .on_click(move |_, _, cx| state.update(cx, |state, cx| state.reply_privately(message.clone(), cx))),
         );
     }
-    // Desktop doesn't forward polls or view-once messages (`canForward`).
-    if !message.deleted && message.poll.is_none() && message.view_once.is_none() {
+    if signal_backend::forwards::can_forward(message) {
         let state = state.clone();
         menu = menu.item(
             PopupMenuItem::new("Forward")
@@ -5446,10 +5442,10 @@ fn message_menu(
     }
     let (pinned, can_pin, pin_count) = this.read_with(cx, |this, cx| {
         // Desktop's `canPinMessages`: not in an ended group.
-        let can = !this.id.is_signal() && this.state.read(cx).conversation(&this.id).is_some_and(|c| c.can_edit_info && !c.ended);
+        let can = !this.id.is_signal() && this.state.read(cx).conversation(&this.id).is_some_and(signal_backend::message_actions::can_pin);
         (this.pins.iter().any(|p| p.id == id), can, this.pins.len())
     });
-    if can_pin && !message.deleted {
+    if can_pin && signal_backend::message_actions::can_pin_message(message) {
         let state = state.clone();
         menu = if pinned {
             menu.item(
@@ -5488,7 +5484,7 @@ fn message_menu(
             .on_click(with_view(|this, id, _, cx| this.start_selecting(Some(id), cx))),
     );
     // Desktop's "End poll", on our own poll until it's ended.
-    if !ended && message.direction == Direction::Outgoing && message.poll.as_ref().is_some_and(|p| !p.ended) && !message.deleted {
+    if !ended && signal_backend::message_actions::can_end_poll(message, None) {
         let state = state.clone();
         menu = menu.item(
             PopupMenuItem::new("End poll")
@@ -5546,8 +5542,7 @@ fn open_pin_dialog(state: Entity<AppState>, message_id: i64, pinned: usize, disa
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    const CHOICES: [(&str, Option<u32>); 4] =
-        [("24 hours", Some(86_400)), ("7 days", Some(7 * 86_400)), ("30 days", Some(30 * 86_400)), ("Forever", None)];
+    const CHOICES: [(&str, Option<u32>); 4] = signal_backend::message_actions::PIN_DURATIONS;
     let choice = cx.new(|_| 0usize);
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
@@ -5697,31 +5692,12 @@ fn download_attachments(attachments: Vec<AttachmentMeta>, cx: &mut App) {
         let Some(dir) = dirs.into_iter().next() else { return };
         for (source, name) in files {
             // Don't overwrite: "photo.jpg", "photo (1).jpg", …
-            if let Err(error) = crate::views::image_viewer::save_copy(std::path::Path::new(&source), &dir, &name) {
+            if let Err(error) = signal_backend::saving::save_copy(std::path::Path::new(&source), &dir, &name) {
                 tracing::warn!(%error, "failed to save attachment");
             }
         }
     })
     .detach();
-}
-
-/// Whether messages can be deleted for everyone, and whether Desktop's
-/// admin delete confirmation goes first (`getMessagesCanDeleteForEveryone`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct EveryoneDelete {
-    allowed: bool,
-    /// Some need a group admin's delete, and not all are ours.
-    confirm_admin: bool,
-}
-
-fn everyone_delete(messages: &[Message], chat: signal_backend::deletes::Chat, now: i64) -> EveryoneDelete {
-    use signal_backend::deletes::{Kind, MAX_FOR_EVERYONE, send_kind};
-    let kinds: Option<Vec<Kind>> = messages.iter().map(|m| send_kind(m, chat, now)).collect();
-    let Some(kinds) = kinds.filter(|k| !k.is_empty() && k.len() <= MAX_FOR_EVERYONE) else {
-        return EveryoneDelete::default();
-    };
-    let own = messages.iter().all(|m| m.direction == Direction::Outgoing);
-    EveryoneDelete { allowed: true, confirm_admin: !own && kinds.contains(&Kind::Admin) }
 }
 
 /// Desktop's delete dialog: for you (on all your devices), or for everyone
@@ -5730,7 +5706,7 @@ fn confirm_delete(
     state: Entity<AppState>,
     message_ids: Vec<i64>,
     note_to_self: bool,
-    everyone: EveryoneDelete,
+    everyone: signal_backend::deletes::EveryoneDelete,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -5812,7 +5788,7 @@ fn confirm_admin_delete(state: Entity<AppState>, message_ids: Vec<i64>, window: 
                 DialogFooter::new()
                     .child(Button::new("admin-delete-cancel").label("Cancel").outline().on_click(move |_, window, cx| {
                         window.close_all_dialogs(cx);
-                        let everyone = EveryoneDelete { allowed: true, confirm_admin: true };
+                        let everyone = signal_backend::deletes::EveryoneDelete { allowed: true, confirm_admin: true };
                         confirm_delete(back.clone(), back_ids.clone(), false, everyone, window, cx);
                     }))
                     .child(Button::new("admin-delete-confirm").label("Delete for everyone").danger().on_click(
@@ -6059,9 +6035,7 @@ impl ConversationView {
     /// `canReplyOrReact`): not in an ended group, a blocked chat or a
     /// message request, nor the Signal chat.
     fn can_reply_or_react(&self, cx: &App) -> bool {
-        !self.ended(cx)
-            && !self.id.is_signal()
-            && !self.state.read(cx).conversation(&self.id).is_some_and(|c| c.blocked || !c.accepted)
+        !self.id.is_signal() && signal_backend::message_actions::can_reply_or_react(self.state.read(cx).conversation(&self.id))
     }
 
     /// Desktop's ⌘⇧R: a reply being written is dropped; otherwise the
@@ -6111,7 +6085,7 @@ impl ConversationView {
         if chosen.is_empty() || window.has_active_dialog(cx) {
             return;
         }
-        let everyone = everyone_delete(&chosen, self.delete_chat(cx), now_millis());
+        let everyone = signal_backend::deletes::everyone(&chosen, self.delete_chat(cx), now_millis());
         let ids = chosen.iter().map(|m| m.id).collect();
         confirm_delete(self.state.clone(), ids, self.note_to_self(cx), everyone, window, cx);
         self.selecting = None;
@@ -6125,7 +6099,7 @@ impl ConversationView {
         let chosen = self.selected_or_targeted();
         let forwardable = !chosen.is_empty()
             && chosen.len() <= crate::views::forward::MAX_MESSAGES
-            && chosen.iter().all(|m| !m.deleted && m.poll.is_none() && m.view_once.is_none());
+            && chosen.iter().all(signal_backend::forwards::can_forward);
         if !forwardable || window.has_active_dialog(cx) {
             return;
         }
@@ -6236,25 +6210,6 @@ mod tests {
         older.attachments.push(sticker(None));
         assert_eq!(super::message_sticker(&older), None);
         assert_eq!(super::message_sticker(&message(3, 3_000)), None);
-    }
-
-    /// As a group admin, deleting theirs asks first; deleting only ours
-    /// doesn't (Desktop's `isDeletingOwnMessages`).
-    #[test]
-    fn admin_deletes_confirm_unless_all_are_ours() {
-        use signal_backend::deletes::Chat;
-        let now = 10_000;
-        let admin = Chat { note_to_self: false, group: true, we_are_admin: true, admin_deletes: true, ended: false, ..Chat::default() };
-        let theirs = message(3, now - 100);
-        let ours = Message { direction: Direction::Outgoing, author: None, ..message(4, now - 100) };
-        let everyone = |m: &[Message], chat| super::everyone_delete(m, chat, now);
-        let confirm = super::EveryoneDelete { allowed: true, confirm_admin: true };
-        assert_eq!(everyone(std::slice::from_ref(&theirs), admin), confirm);
-        assert_eq!(everyone(&[theirs.clone(), ours.clone()], admin), confirm);
-        assert_eq!(everyone(std::slice::from_ref(&ours), admin), super::EveryoneDelete { allowed: true, confirm_admin: false });
-        assert_eq!(everyone(std::slice::from_ref(&theirs), Chat { we_are_admin: false, ..admin }), super::EveryoneDelete::default());
-        assert_eq!(everyone(&[], admin), super::EveryoneDelete::default());
-        assert_eq!(everyone(&vec![theirs; 31], admin), super::EveryoneDelete::default(), "Desktop's limit of 30");
     }
 
     #[test]

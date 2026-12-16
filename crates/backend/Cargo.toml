@@ -64,6 +64,8 @@ png = "0.18"
 # Link previews: finding links, parsing pages, fetching over TLS checked
 # against the system's trust store.
 linkify = "0.10"
+# Tracking parameters in pasted links: ClearURLs' rules (LGPL-3.0).
+clearurls = "0.0.7"
 chrono.workspace = true
 idna = "1"
 scraper = "0.27"
@@ -102,6 +104,9 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = ["
 objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMTime", "CMFormatDescription", "CMSampleBuffer"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFCGTypes"] }
+# Playing audio attachments and voice messages, their waveforms, and
+# recording voice messages (the app and the terminal app share these).
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer", "AVAudioRecorder", "AVAudioSettings", "AVAudioFile", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 
 [dev-dependencies]
 # libsignal's fixed-seed test rng, to check presentations against its vectors.

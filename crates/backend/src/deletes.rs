@@ -96,6 +96,28 @@ pub fn send_kind(message: &Message, chat: Chat, now: i64) -> Option<Kind> {
     can_send_as_admin(message, chat, now).ok().map(|()| Kind::Admin)
 }
 
+/// Whether messages can be deleted for everyone, and whether Desktop's
+/// admin delete confirmation goes first (`getMessagesCanDeleteForEveryone`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EveryoneDelete {
+    pub allowed: bool,
+    /// Some need a group admin's delete, and not all are ours (Desktop's
+    /// `isDeletingOwnMessages`).
+    pub confirm_admin: bool,
+}
+
+/// Whether `messages` can all be deleted for everyone at `now`, as
+/// Desktop's delete dialog decides: each one allowed, and no more than
+/// [`MAX_FOR_EVERYONE`].
+pub fn everyone(messages: &[Message], chat: Chat, now: i64) -> EveryoneDelete {
+    let kinds: Option<Vec<Kind>> = messages.iter().map(|m| send_kind(m, chat, now)).collect();
+    let Some(kinds) = kinds.filter(|k| !k.is_empty() && k.len() <= MAX_FOR_EVERYONE) else {
+        return EveryoneDelete::default();
+    };
+    let own = messages.iter().all(|m| m.direction == Direction::Outgoing);
+    EveryoneDelete { allowed: true, confirm_admin: !own && kinds.contains(&Kind::Admin) }
+}
+
 /// Which delete for everyone to send again for `message`, whose delete
 /// failed for some or all (Desktop's `canRetrySendDeleteForEveryone` on
 /// `deletedForEveryoneFailed`): the same kind as before, while it's still
@@ -230,6 +252,23 @@ pub fn quotable(message: Message) -> Message {
 mod tests {
     use super::*;
     use signal_store::ConversationId;
+
+    /// As a group admin, deleting theirs asks first; deleting only ours
+    /// doesn't (Desktop's `isDeletingOwnMessages`).
+    #[test]
+    fn admin_deletes_confirm_unless_all_are_ours() {
+        let now = 10_000;
+        let admin = Chat { note_to_self: false, group: true, we_are_admin: true, admin_deletes: true, ended: false, ..Chat::default() };
+        let theirs = message(Direction::Incoming, DeliveryStatus::Delivered, now - 100);
+        let ours = message(Direction::Outgoing, DeliveryStatus::Sent, now - 100);
+        let confirm = EveryoneDelete { allowed: true, confirm_admin: true };
+        assert_eq!(everyone(std::slice::from_ref(&theirs), admin, now), confirm);
+        assert_eq!(everyone(&[theirs.clone(), ours.clone()], admin, now), confirm);
+        assert_eq!(everyone(std::slice::from_ref(&ours), admin, now), EveryoneDelete { allowed: true, confirm_admin: false });
+        assert_eq!(everyone(std::slice::from_ref(&theirs), Chat { we_are_admin: false, ..admin }, now), EveryoneDelete::default());
+        assert_eq!(everyone(&[], admin, now), EveryoneDelete::default());
+        assert_eq!(everyone(&vec![theirs; 31], admin, now), EveryoneDelete::default(), "Desktop's limit of 30");
+    }
 
     fn message(direction: Direction, status: DeliveryStatus, sent_at: i64) -> Message {
         Message {

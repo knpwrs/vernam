@@ -16,7 +16,7 @@ use gpui_kit::{
     div, px,
 };
 use signal_backend::Command;
-use signal_store::{AdhocCall, AdhocCallStatus, CallLink, CallLinkRestrictions, CallOutcome, Conversation, ConversationId, Message, Notice};
+use signal_store::{AdhocCall, AdhocCallStatus, CallLink, CallLinkRestrictions, Conversation, ConversationId, Message, Notice};
 
 use crate::state::{AppEvent, AppState, NavTab};
 use crate::theme::{Palette, avatar_colors, color_for};
@@ -25,13 +25,9 @@ use crate::views::common::{conversation_avatar, day_label, message_time, short_t
 /// How many calls the list shows.
 const LIMIT: u32 = 200;
 
-/// Desktop's default title for a call link without a name.
-pub const DEFAULT_LINK_TITLE: &str = "Signal Call";
-
-/// A call link's title.
-pub fn link_title(link: Option<&CallLink>) -> String {
-    link.map(|l| l.name.trim()).filter(|n| !n.is_empty()).unwrap_or(DEFAULT_LINK_TITLE).to_owned()
-}
+pub use signal_backend::call_text::link_title;
+#[cfg(test)]
+use signal_backend::call_text::DEFAULT_LINK_TITLE;
 
 /// A call link's avatar (Desktop's link icon on the link's color).
 pub fn link_avatar(room_id: &str, size: Pixels) -> AnyElement {
@@ -71,13 +67,7 @@ pub struct CallRow {
 
 /// A chat's call, in Desktop's call history words.
 fn call_words(notice: &Notice, name: impl Fn(&str) -> String) -> Option<(String, bool, bool)> {
-    match notice {
-        Notice::Call { incoming, video, outcome, .. } => {
-            Some((crate::views::notices::call_text(*incoming, *video, *outcome), *outcome == CallOutcome::Missed, *video))
-        }
-        notice @ Notice::GroupCall { .. } => Some((crate::views::notices::notice_text(notice, name), false, true)),
-        _ => None,
-    }
+    signal_backend::call_text::history_words(notice, name)
 }
 
 pub struct CallsPane {
@@ -527,10 +517,7 @@ impl CallDetails {
                 }),
             )
             .when(calls > 0, |d| {
-                d.child(div().text_sm().text_color(palette.text_secondary).child(match calls {
-                    1 => "1 call through this link".to_owned(),
-                    n => format!("{n} calls through this link"),
-                }))
+                d.child(div().text_sm().text_color(palette.text_secondary).child(signal_backend::call_text::calls_through_link(calls)))
             })
             .child(
                 div()
@@ -570,7 +557,7 @@ impl CallDetails {
                         let url = url.clone();
                         row("call-link-copy", IconName::Copy, "Copy link".into(), false).on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            window.push_notification(gpui_kit::component::notification::Notification::new().message("Call link copied."), cx);
+                            window.push_notification(gpui_kit::component::notification::Notification::new().message(signal_backend::call_text::LINK_COPIED), cx);
                         })
                     })
                     .child({
@@ -649,19 +636,15 @@ fn confirm_delete(state: Entity<AppState>, room_id: String, admin: bool, window:
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (state, room) = (state.clone(), room_id.clone());
-        let (title, body) = if admin {
-            ("Delete call link?", "This link will no longer work for anyone who has it.")
-        } else {
-            ("Remove call link?", "This call link and its calls will be removed from your call history.")
-        };
+        let asked = signal_backend::call_text::delete_link(admin);
         dialog
-            .title(title)
+            .title(SharedString::from(asked.title))
             .w(px(400.))
-            .child(div().text_sm().text_color(palette.text_secondary).child(body))
+            .child(div().text_sm().text_color(palette.text_secondary).child(asked.body))
             .footer(
                 DialogFooter::new()
                     .child(Button::new("call-link-delete-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_all_dialogs(cx)))
-                    .child(Button::new("call-link-delete-confirm").label(if admin { "Delete" } else { "Remove" }).danger().on_click(
+                    .child(Button::new("call-link-delete-confirm").label(asked.ok).danger().on_click(
                         move |_, window, cx| {
                             state.read(cx).send(Command::DeleteCallLink { room_id: room.clone() });
                             window.close_all_dialogs(cx);
@@ -678,15 +661,11 @@ fn confirm_clear(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let state = state.clone();
-        let body = if links {
-            "This will permanently delete all call history. Call links you’ve created will no longer work for people who have them."
-        } else {
-            "This will permanently delete all call history."
-        };
+        let asked = signal_backend::call_text::clear_history(links);
         dialog
-            .title("Clear call history?")
+            .title(SharedString::from(asked.title))
             .w(px(400.))
-            .child(div().text_sm().text_color(palette.text_secondary).child(body))
+            .child(div().text_sm().text_color(palette.text_secondary).child(asked.body))
             .footer(
                 DialogFooter::new()
                     .child(Button::new("calls-clear-cancel").label("Cancel").outline().on_click(|_, window, cx| window.close_all_dialogs(cx)))
@@ -701,7 +680,7 @@ fn confirm_clear(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 /// Chats a call can go to: not blocked, not left, not the Signal chat or
 /// Note to Self.
 fn callable(chat: &Conversation) -> bool {
-    !chat.blocked && !chat.left && !chat.id.is_reserved() && chat.kind != signal_store::ConversationKind::NoteToSelf
+    signal_backend::call_text::callable(chat)
 }
 
 /// Desktop's new call picker (`CallsNewCall`): chats to call, with a

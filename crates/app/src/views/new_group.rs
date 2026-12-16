@@ -26,11 +26,7 @@ pub(crate) struct Alerts {
     recommended: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SizeAlert {
-    Maximum,
-    Recommended,
-}
+pub(crate) use signal_backend::group_actions::SizeAlert;
 
 /// The group size limits, counting us (see `RemoteConfig`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,15 +72,7 @@ pub(crate) fn toggle(chosen: &mut BTreeSet<String>, sid: &str, already: usize, l
 /// Desktop's group size alerts (`AddGroupMemberErrorDialog.dom.tsx`), in
 /// its words; `max` as each caller of Desktop's passes it.
 pub(crate) fn show_alert(alert: SizeAlert, max: usize, window: &mut Window, cx: &mut App) {
-    let (title, description) = match alert {
-        SizeAlert::Maximum => ("Maximum group size reached", format!("Signal groups can have a maximum of {max} members.")),
-        SizeAlert::Recommended => (
-            "Recommended member limit reached",
-            format!(
-                "Signal groups perform best with {max} members or less. Adding more members will cause delays sending and receiving messages."
-            ),
-        ),
-    };
+    let (title, description) = signal_backend::group_actions::size_alert(alert, max);
     window.open_alert_dialog(cx, move |alert, _, _| alert.title(title).description(SharedString::from(description.clone())));
 }
 

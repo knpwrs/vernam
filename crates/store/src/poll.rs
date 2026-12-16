@@ -119,6 +119,23 @@ impl PollTally {
     }
 }
 
+/// The options our vote names after clicking option `index` to `checked`
+/// (Desktop's `handlePollOptionClicked`): starting from what shows as
+/// chosen (the vote still sending, else the one sent), a single-choice
+/// poll drops the rest.
+pub fn vote_after_click(tally: &PollTally, allow_multiple: bool, index: u32, checked: bool) -> Vec<u32> {
+    let mut chosen: BTreeSet<u32> = tally.chosen().clone();
+    if checked {
+        if !allow_multiple {
+            chosen.clear();
+        }
+        chosen.insert(index);
+    } else {
+        chosen.remove(&index);
+    }
+    chosen.into_iter().collect()
+}
+
 /// What a poll says in the chat list and notifications (Desktop's
 /// `icu:Poll--preview` after its 📊).
 pub fn poll_preview(question: &str) -> String {
@@ -451,5 +468,27 @@ impl AppDb {
         .fetch_optional(&self.pool)
         .await?;
         row.as_ref().map(message_from_row).transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicking_an_option_follows_desktop() {
+        let mut poll = Poll::new("Q".into(), vec!["A".into(), "B".into(), "C".into()], false);
+        let vote = |options: Vec<u32>, vote_count| PollVote { author: None, options, vote_count, sent_at: 1, ..Default::default() };
+        poll.apply_vote(vote(vec![0], 1), VoteSource::Sync);
+        let tally = poll.tally();
+        // Single choice: another option replaces ours; unchecking clears it.
+        assert_eq!(vote_after_click(&tally, false, 1, true), [1]);
+        assert_eq!(vote_after_click(&tally, false, 0, false), Vec::<u32>::new());
+        // Multiple: they add up.
+        assert_eq!(vote_after_click(&tally, true, 2, true), [0, 2]);
+        // A vote still sending is what we build on.
+        poll.allow_multiple = true;
+        poll.apply_vote(vote(vec![2], 2), VoteSource::ThisDevice);
+        assert_eq!(vote_after_click(&poll.tally(), true, 1, true), [1, 2]);
     }
 }

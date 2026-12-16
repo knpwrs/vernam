@@ -185,10 +185,7 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
         let (original_title, original_description) = (conversation.title.clone(), conversation.description.clone().unwrap_or_default());
         let (leave_state, leave_id) = (state.clone(), conversation.id.clone());
         // Desktop's `canTerminateGroup`: admins, with `groupTerminate.send`.
-        let can_end = !conversation.left
-            && !conversation.ended
-            && conversation.admins.contains(&me)
-            && state.read(cx).remote_config().group_terminate_send();
+        let can_end = signal_backend::group_actions::can_end(&conversation, &me, &state.read(cx).remote_config());
         let (end_state, end_chat) = (state.clone(), conversation.clone());
         let admin = crate::views::group_admin::we_are_admin(&conversation, &me);
         let in_group = !conversation.left && !conversation.ended;
@@ -390,26 +387,24 @@ fn nickname_rows(state: Entity<AppState>, conversation: Conversation, nickname: 
 /// Desktop's two confirmations before ending a group
 /// (`ConversationDetailsActions`): what it means, then whether you're sure.
 pub fn confirm_end(state: Entity<AppState>, conversation: Conversation, window: &mut Window, cx: &mut App) {
-    let title = format!("End \"{}\"?", conversation.title);
+    let [first, second] = signal_backend::group_actions::end_group(&conversation.title);
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (state, id) = (state.clone(), conversation.id.clone());
+        let (state, id, second) = (state.clone(), conversation.id.clone(), second.clone());
         alert
-            .title(SharedString::from(title.clone()))
-            .description(
-                "Members will no longer be able to send messages or start calls in the group. They will be notified that you ended the group, and will still have access to message history.",
-            )
+            .title(SharedString::from(first.title.clone()))
+            .description(SharedString::from(first.body.clone()))
             .confirm()
-            .ok_text("End group")
+            .ok_text(first.ok)
             .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
             .on_ok(move |_, window, cx| {
                 window.close_all_dialogs(cx);
-                let (state, id) = (state.clone(), id.clone());
+                let (state, id, second) = (state.clone(), id.clone(), second.clone());
                 window.open_alert_dialog(cx, move |alert, _, _| {
                     let (state, id) = (state.clone(), id.clone());
                     alert
-                        .description("This will end the group permanently. Are you sure you want to proceed?")
+                        .description(SharedString::from(second.body.clone()))
                         .confirm()
-                        .ok_text("End group")
+                        .ok_text(second.ok)
                         .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .on_ok(move |_, window, cx| {
                             state.read(cx).send(Command::EndGroup { conversation: id.clone() });
@@ -424,13 +419,14 @@ pub fn confirm_end(state: Entity<AppState>, conversation: Conversation, window: 
 
 /// Desktop's "Do you really want to leave?".
 pub fn confirm_leave(state: Entity<AppState>, conversation: signal_store::ConversationId, window: &mut Window, cx: &mut App) {
+    let asked = signal_backend::group_actions::leave();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (state, conversation) = (state.clone(), conversation.clone());
         alert
-            .title("Do you really want to leave?")
-            .description("You will no longer be able to send or receive messages in this group.")
+            .title(SharedString::from(asked.title.clone()))
+            .description(SharedString::from(asked.body.clone()))
             .confirm()
-            .ok_text("Leave")
+            .ok_text(asked.ok)
             .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
             .on_ok(move |_, window, cx| {
                 state.read(cx).send(Command::LeaveGroup { conversation: conversation.clone() });

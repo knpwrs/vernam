@@ -38,6 +38,15 @@ pub const NAME_BYTES: usize = 128;
 pub const ABOUT_GRAPHEMES: usize = 140;
 pub const ABOUT_BYTES: usize = 512;
 
+/// Desktop's preset abouts (`getDefaultBios`): emoji and text.
+pub const DEFAULT_BIOS: [(&str, &str); 5] = [
+    ("👋", "Speak Freely"),
+    ("🤐", "Encrypted"),
+    ("👍", "Free to chat"),
+    ("☕", "Coffee lover"),
+    ("📵", "Taking a break"),
+];
+
 /// Someone's profile as the server has it now.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RemoteProfile {

@@ -18,50 +18,9 @@ pub enum NotificationAction {
     MarkRead(ConversationId),
 }
 
-/// What notifications show (Desktop's Settings → Notifications).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NotificationSetting {
-    #[default]
-    NameAndMessage,
-    NameOnly,
-    NoNameOrMessage,
-    Off,
-}
-
-impl NotificationSetting {
-    pub const KEY: &str = "notifications.content";
-
-    pub fn from_setting(value: Option<&str>) -> Self {
-        match value {
-            Some("name") => Self::NameOnly,
-            Some("none") => Self::NoNameOrMessage,
-            Some("off") => Self::Off,
-            _ => Self::NameAndMessage,
-        }
-    }
-
-    pub fn as_setting(self) -> &'static str {
-        match self {
-            Self::NameAndMessage => "message",
-            Self::NameOnly => "name",
-            Self::NoNameOrMessage => "none",
-            Self::Off => "off",
-        }
-    }
-
-    /// Title and body for a message from `sender` (in `group`, if any).
-    pub fn text(self, sender: &str, group: Option<&str>, preview: &str) -> (String, String) {
-        let name = match group {
-            Some(group) => format!("{sender} in {group}"),
-            None => sender.to_owned(),
-        };
-        match self {
-            Self::NameAndMessage => (name, preview.to_owned()),
-            Self::NameOnly => (name, "New Message".into()),
-            Self::NoNameOrMessage | Self::Off => ("Signal".into(), "New Message".into()),
-        }
-    }
-}
+/// What notifications show; its rules are the backend's, which the
+/// terminal app follows too.
+pub use signal_backend::notifications::NotificationSetting;
 
 /// One notification to show.
 pub struct Notification<'a> {
@@ -403,16 +362,5 @@ mod tests {
         );
         // From before there were several accounts.
         assert_eq!(route(NotificationAction::Open(chat.clone())), (None, NotificationAction::Open(chat)));
-    }
-
-    #[test]
-    fn notification_text_follows_the_setting() {
-        let text = |s: NotificationSetting| s.text("Alice", Some("Hikers"), "See you at 9");
-        assert_eq!(text(NotificationSetting::NameAndMessage), ("Alice in Hikers".into(), "See you at 9".into()));
-        assert_eq!(text(NotificationSetting::NameOnly), ("Alice in Hikers".into(), "New Message".into()));
-        assert_eq!(text(NotificationSetting::NoNameOrMessage), ("Signal".into(), "New Message".into()));
-        for s in [NotificationSetting::NameOnly, NotificationSetting::NoNameOrMessage, NotificationSetting::Off] {
-            assert_eq!(NotificationSetting::from_setting(Some(s.as_setting())), s);
-        }
     }
 }

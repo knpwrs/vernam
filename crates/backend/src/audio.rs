@@ -1,7 +1,8 @@
 //! Audio attachments and voice messages, played as Signal Desktop plays them
 //! (`MessageAudio`): one at a time, at 1×, 1.5×, 2× or 0.5×, drawn as a
 //! waveform of 47 bars. AVFoundation decodes AAC (what phones send), MP3
-//! (what Desktop sends), WAV and the rest macOS knows.
+//! (what Desktop sends), WAV and the rest macOS knows. The app and the
+//! terminal app both play through this.
 
 use std::path::Path;
 
@@ -34,13 +35,18 @@ pub fn peaks(samples: impl IntoIterator<Item = f32>, total: usize, bars: usize) 
         let bar = ix * bars / total;
         peaks[bar] = peaks[bar].max(sample.abs());
     }
+    normalise(&mut peaks);
+    peaks
+}
+
+/// Peaks as shares of the loudest.
+fn normalise(peaks: &mut [f32]) {
     let loudest = peaks.iter().copied().fold(0f32, f32::max);
     if loudest > 0. {
-        for peak in &mut peaks {
+        for peak in peaks {
             *peak /= loudest;
         }
     }
-    peaks
 }
 
 /// Something playing an audio file: [`Player`], or in tests a silent
@@ -88,9 +94,9 @@ impl Playback for Player {
     }
 }
 
-/// A silent player for tests: it "plays" for a moment of real time, at its
-/// last second, then stops and rewinds as `AVAudioPlayer` does at the end.
-#[cfg(test)]
+/// A silent player for tests (the app's and the terminal app's): it "plays"
+/// for a moment of real time, at its last second, then stops and rewinds
+/// as `AVAudioPlayer` does at the end.
 pub mod silent {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
@@ -246,7 +252,11 @@ pub fn waveform(path: &Path) -> anyhow::Result<(Vec<f32>, f64)> {
         const CHUNK: u32 = 1 << 16;
         let buffer = unsafe { AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), &format, CHUNK) }
             .ok_or_else(|| anyhow::anyhow!("no buffer for that format"))?;
-        let mut samples = Vec::with_capacity(total);
+        // Each chunk's samples go into the bars as it's read, rather than
+        // the whole file into memory (an hour's voice message is 600 MB of
+        // samples).
+        let mut bars = vec![0f32; BARS];
+        let mut read = 0usize;
         // (Reading at the end fails without saying why: stop before it.)
         while (unsafe { file.framePosition() }.max(0) as usize) < total {
             unsafe { file.readIntoBuffer_error(&buffer) }.map_err(|e| anyhow::anyhow!("{}", e.localizedDescription()))?;
@@ -262,10 +272,16 @@ pub fn waveform(path: &Path) -> anyhow::Result<(Vec<f32>, f64)> {
             }
             let first = unsafe { *channels };
             let data = unsafe { std::slice::from_raw_parts(first.as_ptr(), frames) };
-            samples.extend_from_slice(data);
+            for (ix, sample) in data.iter().enumerate() {
+                // Past the length the file gave (it can read longer), the
+                // last bar.
+                let bar = ((read + ix) * BARS / total.max(1)).min(BARS - 1);
+                bars[bar] = bars[bar].max(sample.abs());
+            }
+            read += frames;
         }
-        let total = samples.len();
-        Ok((peaks(samples, total, BARS), if rate > 0. { total as f64 / rate } else { 0. }))
+        normalise(&mut bars);
+        Ok((bars, if rate > 0. { read as f64 / rate } else { 0. }))
     }
     #[cfg(not(target_os = "macos"))]
     {

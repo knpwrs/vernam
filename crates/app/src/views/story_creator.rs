@@ -19,42 +19,16 @@ use gpui_kit::{
     SharedString, Subscription, Window, div, img, px,
 };
 use signal_backend::{Command, LinkPreviewDraft, OutgoingStory, StoryTarget};
-use signal_store::{ConversationId, StoryBackground, StoryFont, StorySendMode, TextStory};
+use signal_store::{ConversationId, StorySendMode, TextStory};
 
 use crate::state::AppState;
 use crate::views::image_viewer::ViewerEvent;
 use crate::views::stories::{CANVAS_HEIGHT, CANVAS_WIDTH, render_text_story};
 
-/// Desktop's longest story video (`isVideoGoodForStories`: 30.999 s).
-pub const MAX_VIDEO_SECONDS: f64 = 30.999;
-
-/// Desktop's text story backgrounds, BG1 to BG8 (`TextStoryCreator`).
-fn backgrounds() -> Vec<StoryBackground> {
-    let gradient = |colors: [u32; 4]| StoryBackground::Gradient {
-        colors: colors.to_vec(),
-        positions: vec![0., 0.33, 0.66, 1.],
-        angle: 180,
-    };
-    vec![
-        StoryBackground::Color(4285041620),
-        StoryBackground::Color(4287006657),
-        StoryBackground::Color(4290019212),
-        StoryBackground::Color(4287205768),
-        StoryBackground::Color(4283667331),
-        gradient([0xff19a9fa, 0xff7097d7, 0xffd1998d, 0xffffc369]),
-        gradient([0xff4437d8, 0xff6b70de, 0xffb774e0, 0xffff8e8e]),
-        gradient([0xff004044, 0xff2c5f45, 0xff648e52, 0xff93b864]),
-    ]
-}
-
-/// Desktop's style choices, in its order.
-const FONTS: [(StoryFont, &str); 5] = [
-    (StoryFont::Regular, "Regular"),
-    (StoryFont::Bold, "Bold"),
-    (StoryFont::Serif, "Serif"),
-    (StoryFont::Script, "Script"),
-    (StoryFont::Condensed, "Condensed"),
-];
+// Desktop's choices and checks, shared with the terminal app.
+#[cfg(test)]
+use signal_backend::story_feed::{mp4_seconds, story_file_problem};
+use signal_backend::story_feed::{TEXT_FONTS as FONTS, text_backgrounds as backgrounds};
 
 /// Desktop's `COLOR_WHITE_INT` and `COLOR_BLACK_INT`.
 const WHITE: u32 = 0xffff_ffff;
@@ -145,62 +119,6 @@ enum TextBackground {
     None,
     Background,
     Inverse,
-}
-
-/// The boxes in `data`: `(type, contents)`, as MP4 lays them out (a
-/// 32-bit size, or 1 and a 64-bit one, or 0 for "to the end").
-fn mp4_boxes(data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    let mut at = 0usize;
-    std::iter::from_fn(move || {
-        let header = data.get(at..at + 8)?;
-        let kind = &header[4..8];
-        let size32 = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
-        let (start, size) = match size32 {
-            0 => (at + 8, data.len() - at),
-            1 => (at + 16, usize::try_from(u64::from_be_bytes(data.get(at + 8..at + 16)?.try_into().ok()?)).ok()?),
-            size => (at + 8, size),
-        };
-        let end = at.checked_add(size)?;
-        if size < start - at || end > data.len() {
-            return None;
-        }
-        let contents = &data[start..end];
-        at = end;
-        Some((kind, contents))
-    })
-}
-
-/// An MP4's length in seconds, from its movie header (`moov` → `mvhd`),
-/// as Desktop reads it before posting a video.
-pub fn mp4_seconds(bytes: &[u8]) -> Option<f64> {
-    let (_, moov) = mp4_boxes(bytes).find(|(kind, _)| *kind == b"moov")?;
-    let (_, mvhd) = mp4_boxes(moov).find(|(kind, _)| *kind == b"mvhd")?;
-    let version = *mvhd.first()?;
-    let read = |from: usize, len: usize| -> Option<u64> {
-        Some(mvhd.get(from..from + len)?.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b)))
-    };
-    let (timescale, duration) = if version == 1 { (read(20, 4)?, read(24, 8)?) } else { (read(12, 4)?, read(16, 4)?) };
-    (timescale > 0).then(|| duration as f64 / timescale as f64)
-}
-
-/// Why a picked file can't be a story (Desktop's words), if it can't.
-pub fn story_file_problem(bytes: &[u8], content_type: &str) -> Option<&'static str> {
-    if content_type.starts_with("image/") {
-        return None;
-    }
-    if content_type != "video/mp4" {
-        return Some("Cannot post video to story as it is an unsupported file format");
-    }
-    match mp4_seconds(bytes) {
-        Some(seconds) if seconds <= MAX_VIDEO_SECONDS => None,
-        Some(_) => Some("Cannot post video to story as it is too long"),
-        None => Some("Cannot post video to story as it is an unsupported file format"),
-    }
-}
-
-/// Desktop's `StoriesSettings__viewers`.
-fn viewers(count: usize) -> String {
-    if count == 1 { "1 viewer".into() } else { format!("{count} viewers") }
 }
 
 /// What's being made.
@@ -707,22 +625,14 @@ impl StoryCreator {
                 )
         };
         // Desktop's descriptions (`SendStoryModal`).
-        let my_detail = if !privacy_set {
-            "Choose who can view your story".to_owned()
-        } else if my_story.block_list && !my_story.members.is_empty() {
-            format!("All Signal connections · {} excluded", my_story.members.len())
-        } else if my_story.members.is_empty() || my_story.block_list {
-            "All Signal connections".to_owned()
-        } else {
-            format!("Only share with · {}", viewers(my_story.members.len()))
-        };
+        let my_detail = signal_backend::story_feed::my_story_detail(&my_story, privacy_set);
         let mut rows = vec![row(Target::MyStory, "My Story".into(), my_detail, cx).into_any_element()];
         for list in lists {
-            let detail = format!("Custom story · {}", viewers(list.members.len()));
+            let detail = signal_backend::story_feed::custom_story_detail(&list);
             rows.push(row(Target::List(list.id), list.name, detail, cx).into_any_element());
         }
         for (id, title, members) in groups {
-            let detail = format!("Group story · {}", viewers(members));
+            let detail = signal_backend::story_feed::group_story_detail(members);
             let (state, creator, group) = (self.state.clone(), cx.entity().downgrade(), ConversationId(id.clone()));
             rows.push(
                 row(Target::Group(id), title, detail, cx)
@@ -735,7 +645,7 @@ impl StoryCreator {
                             window.open_alert_dialog(cx, move |alert, _, _| {
                                 let (state, creator, group) = (state.clone(), creator.clone(), group.clone());
                                 alert
-                                    .description("Remove story? This will remove the story from your list, but you will still be able to view stories from this group.")
+                                    .description(signal_backend::story_feed::REMOVE_GROUP_STORY_TEXT)
                                     .confirm()
                                     .ok_text("Delete")
                                     .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)

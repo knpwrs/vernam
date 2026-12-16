@@ -9,10 +9,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, FontWeight, Hsla, SharedString, TestSupportExt as _, Window, div, img, px};
-use signal_store::{
-    AddressKind, ContactMethod, ContactMethodKind, ConversationId, ConversationKind, DirectoryEntry, GiftBadge, GiftBadgeState, PostalAddress,
-    SharedContact,
-};
+use signal_backend::content_text::{self as text, address_label, address_lines, email_label, gift_remaining, phone_label};
+use signal_store::{ConversationId, ConversationKind, DirectoryEntry, GiftBadge, GiftBadgeState, SharedContact};
 
 use crate::state::AppState;
 use crate::theme::Palette;
@@ -72,7 +70,7 @@ pub fn render_contact(
     state: &Entity<AppState>,
     cx: &App,
 ) -> AnyElement {
-    let name = contact.display_name().or_else(|| contact.organization.clone()).unwrap_or_else(|| "Unknown contact".into());
+    let name = text::contact_title(contact);
     let entry = resolve(contact, state.read(cx));
     let (open_state, open_contact) = (state.clone(), contact.clone());
     div()
@@ -108,39 +106,6 @@ pub fn render_contact(
         .into_any_element()
 }
 
-/// Desktop's `getLabelForPhone` / `getLabelForEmail`.
-fn method_label(method: &ContactMethod, custom: &'static str) -> String {
-    match method.kind {
-        ContactMethodKind::Home => "Home".into(),
-        ContactMethodKind::Mobile => "Mobile".into(),
-        ContactMethodKind::Work => "Work".into(),
-        ContactMethodKind::Custom => method.label.clone().unwrap_or_else(|| custom.into()),
-    }
-}
-
-/// Desktop's `getLabelForAddress`.
-fn address_label(address: &PostalAddress) -> String {
-    match address.kind {
-        AddressKind::Home => "Home".into(),
-        AddressKind::Work => "Work".into(),
-        AddressKind::Custom => address.label.clone().unwrap_or_else(|| "Address".into()),
-    }
-}
-
-/// An address's lines, as Desktop's `ContactDetail` writes them.
-pub fn address_lines(address: &PostalAddress) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.extend(address.street.clone());
-    lines.extend(address.pobox.as_ref().map(|p| format!("PO Box {p}")));
-    lines.extend(address.neighborhood.clone());
-    let place: Vec<&str> = [&address.city, &address.region, &address.postcode].into_iter().flatten().map(String::as_str).collect();
-    if !place.is_empty() {
-        lines.push(place.join(" "));
-    }
-    lines.extend(address.country.clone());
-    lines
-}
-
 fn detail_item(label: String, value: impl IntoElement, palette: Palette) -> AnyElement {
     div()
         .flex()
@@ -162,10 +127,10 @@ pub fn open_detail(state: Entity<AppState>, contact: SharedContact, window: &mut
         let in_call = state.read(cx).call.is_some();
         let mut fields: Vec<AnyElement> = Vec::new();
         for number in &contact.numbers {
-            fields.push(detail_item(method_label(number, "Phone"), SharedString::from(number.value.clone()), palette));
+            fields.push(detail_item(phone_label(number), SharedString::from(number.value.clone()), palette));
         }
         for email in &contact.emails {
-            fields.push(detail_item(method_label(email, "Email"), SharedString::from(email.value.clone()), palette));
+            fields.push(detail_item(email_label(email), SharedString::from(email.value.clone()), palette));
         }
         for address in &contact.addresses {
             let lines = div().flex().flex_col().children(address_lines(address).into_iter().map(|l| div().child(l)));
@@ -237,28 +202,10 @@ pub fn render_payment(description: String, note: Option<String>, fg: Hsla, secon
                 .border_color(secondary)
                 .text_xs()
                 .text_color(secondary)
-                .child("Check your primary device for this payment’s status"),
+                .child(text::PAYMENT_STATUS),
         )
         .when_some(note, |d, note| d.child(div().text_sm().child(note)))
         .into_any_element()
-}
-
-/// Desktop's remaining time on a gift badge: days, hours or minutes left,
-/// or "Expired".
-pub fn gift_remaining(expiration: i64, now: i64) -> String {
-    const MINUTE: i64 = 60_000;
-    let duration = expiration - now;
-    let (days, hours, minutes) = (duration.div_euclid(24 * 60 * MINUTE), duration.div_euclid(60 * MINUTE), duration.div_euclid(MINUTE));
-    let plural = |n: i64, one: &str, other: &str| format!("{n} {} remaining", if n == 1 { one } else { other });
-    if days > 1 {
-        plural(days, "day", "days")
-    } else if hours > 1 {
-        plural(hours, "hour", "hours")
-    } else if minutes > 0 {
-        plural(minutes, "minute", "minutes")
-    } else {
-        "Expired".into()
-    }
 }
 
 /// Desktop's `renderGiftBadge`. Unopened, a wrapped gift and where to open
@@ -277,11 +224,7 @@ pub fn render_gift_badge(
 ) -> AnyElement {
     let id = SharedString::from(format!("gift-badge-{message_id}"));
     if matches!(gift.state, GiftBadgeState::Unopened | GiftBadgeState::Failed) {
-        let (text, toast) = if outgoing {
-            ("Tap this message on mobile to view your donation", "Check your phone to view your donation")
-        } else {
-            ("View this message on mobile to open it", "Check your phone to open this donation")
-        };
+        let (text, toast) = text::gift_unopened(outgoing);
         return div()
             .id(id)
             .flex()
@@ -335,13 +278,13 @@ pub fn render_gift_badge(
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Donation"))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(text::GIFT_TITLE))
                         .child(div().text_xs().text_color(secondary).child(gift_remaining(gift.expiration, now))),
                 ),
         )
         .child(
             Button::new(id)
-                .label(if outgoing { "View" } else { "✓ Redeemed" })
+                .label(text::gift_button(outgoing))
                 .outline()
                 .small()
                 .w_full()
@@ -366,15 +309,13 @@ pub fn open_outgoing(state: Entity<AppState>, badge_id: Option<String>, recipien
                 .items_center()
                 .gap_3()
                 .text_center()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Thanks for your support!"))
-                .child(div().text_sm().child(format!(
-                    "You've made a donation to Signal on behalf of {recipient}. They'll be given the option to show their support on their profile."
-                )))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(text::OUTGOING_GIFT_TITLE))
+                .child(div().text_sm().child(text::outgoing_gift(&recipient)))
                 .child(match image {
                     Some(path) => crate::image_cache::shared(img(path).size_full()).size(px(140.)).into_any_element(),
                     None => div().size(px(140.)).rounded_full().bg(Palette::get(cx).row_hover).into_any_element(),
                 })
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Donation")),
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(text::GIFT_TITLE)),
         )
     });
 }
@@ -384,32 +325,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remaining_time_reads_as_desktops() {
-        let day = 24 * 60 * 60_000;
-        assert_eq!(gift_remaining(3 * day + 5, 0), "3 days remaining");
-        assert_eq!(gift_remaining(day + 60_000, 0), "24 hours remaining");
-        assert_eq!(gift_remaining(90 * 60_000, 0), "90 minutes remaining");
-        assert_eq!(gift_remaining(60_000, 0), "1 minute remaining");
-        assert_eq!(gift_remaining(-5, 0), "Expired");
-    }
-
-    #[test]
     fn only_e164_numbers_match() {
         assert_eq!(e164_digits("+1 (555) 010-0199").as_deref(), Some("15550100199"));
         assert_eq!(e164_digits("555-0199"), None);
         assert_eq!(e164_digits("+1 555 ext 3"), None);
-    }
-
-    #[test]
-    fn addresses_read_as_desktop_writes_them() {
-        let address = PostalAddress {
-            street: Some("1 Main St".into()),
-            pobox: Some("12".into()),
-            city: Some("Springfield".into()),
-            postcode: Some("00001".into()),
-            country: Some("Nowhere".into()),
-            ..Default::default()
-        };
-        assert_eq!(address_lines(&address), ["1 Main St", "PO Box 12", "Springfield 00001", "Nowhere"]);
     }
 }

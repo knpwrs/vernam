@@ -6,11 +6,13 @@
 //! prefix range scan (plus a Levenshtein automaton for typo tolerance) with no
 //! allocation proportional to the corpus beyond one score per emoji.
 
+mod reactions;
 mod search;
 mod typeahead;
 
 use std::sync::LazyLock;
 
+pub use reactions::{DEFAULT_REACTIONS, SKIN_TONE_SETTING, default_reactions, preferred_reactions, tone_from_setting};
 pub use search::{Match, SearchOptions, search, search_with_boost};
 pub use typeahead::{Completion, completion_at, emoticon_replacement_at, jumbo_count, shortcode_replacement_at};
 

@@ -21,10 +21,7 @@ use crate::state::AppState;
 use crate::theme::Palette;
 use crate::views::common::conversation_avatar;
 
-/// Desktop's `MAX_FORWARD`.
-pub const MAX_CHATS: usize = 5;
-/// Desktop forwards at most this many messages at once.
-pub const MAX_MESSAGES: usize = 30;
+pub use signal_backend::forwards::{MAX_CHATS, MAX_MESSAGES};
 
 /// The dialog's state: the chats picked, and the editor's.
 pub(crate) struct Forward {
@@ -137,9 +134,7 @@ fn show(state: Entity<AppState>, message_ids: Vec<i64>, editable: Option<Message
             .read(cx)
             .conversations
             .iter()
-            // Nothing can be sent to the Signal chat, or to an ended group
-            // (Desktop's `maybeForwardMessages`).
-            .filter(|c| !c.blocked && !c.id.is_reserved() && !c.ended)
+            .filter(|c| signal_backend::forwards::can_forward_to(c))
             .filter(|c| query.is_empty() || c.title.to_lowercase().contains(&query))
             .cloned()
             .collect();

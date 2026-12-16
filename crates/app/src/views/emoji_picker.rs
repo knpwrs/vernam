@@ -25,7 +25,7 @@ pub const COLUMNS: usize = 9;
 const CELL: f32 = 38.;
 pub const PICKER_WIDTH: f32 = CELL * COLUMNS as f32 + 28.; // padding, border, scrollbar
 const GRID_HEIGHT: f32 = CELL * 8.;
-const SKIN_TONE_SETTING: &str = "emoji.skin_tone";
+use signal_emoji::SKIN_TONE_SETTING;
 
 pub enum PickerEvent {
     Picked(String),
@@ -93,10 +93,7 @@ pub struct EmojiPicker {
 
 impl EventEmitter<PickerEvent> for EmojiPicker {}
 
-pub fn tone_from_setting(value: Option<&str>) -> Option<SkinTone> {
-    let ix: usize = value?.parse().ok()?;
-    SkinTone::ALL.get(ix).copied()
-}
+pub use signal_emoji::tone_from_setting;
 
 fn tone_to_setting(tone: Option<SkinTone>) -> String {
     tone.and_then(|t| SkinTone::ALL.iter().position(|x| *x == t))
@@ -408,47 +405,11 @@ impl EmojiPicker {
                 .collect();
             return if matches.is_empty() { Vec::new() } else { vec![("Results".into(), matches)] };
         }
-        let mut sections = Vec::new();
-        if state.remote_config().sticker_favorites() {
-            // A favorite from a pack that isn't installed sends with a pack
-            // of its own.
-            let favorites: Vec<_> = state
-                .favorite_stickers
-                .iter()
-                .map(|f| {
-                    let pack = packs.iter().find(|p| p.id == f.pack_id).cloned().unwrap_or_else(|| {
-                        Arc::new(StickerPackView {
-                            id: f.pack_id.clone(),
-                            key: f.pack_key.clone(),
-                            title: String::new(),
-                            author: String::new(),
-                            stickers: vec![f.sticker.clone()],
-                        })
-                    });
-                    (pack, f.sticker.clone())
-                })
-                .collect();
-            if !favorites.is_empty() {
-                sections.push(("Favorites".into(), favorites));
-            }
-        }
-        let recents: Vec<_> = state
-            .recent_stickers
-            .iter()
-            .filter_map(|(pack_id, id)| {
-                let pack = packs.iter().find(|p| p.id == *pack_id)?;
-                let sticker = pack.stickers.iter().find(|s| s.id == *id)?;
-                Some((pack.clone(), sticker.clone()))
-            })
-            .collect();
-        if !recents.is_empty() {
-            sections.push(("Recently used".into(), recents));
-        }
-        for pack in packs {
-            let stickers = pack.stickers.iter().map(|s| (pack.clone(), s.clone())).collect();
-            sections.push((pack.title.clone().into(), stickers));
-        }
-        sections
+        let favorites = state.remote_config().sticker_favorites().then_some(state.favorite_stickers.as_slice());
+        signal_backend::stickers::picker_sections(packs, favorites, &state.recent_stickers)
+            .into_iter()
+            .map(|(title, stickers)| (title.into(), stickers))
+            .collect()
     }
 
     fn render_stickers(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {

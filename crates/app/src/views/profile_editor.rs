@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, ObjectFit, SharedString, Subscription, Task, Window,
     deferred, div, img, px,
 };
-use signal_backend::profiles::{ABOUT_BYTES, ABOUT_GRAPHEMES, AvatarChange, NAME_BYTES, NAME_GRAPHEMES, ProfileEdit};
+use signal_backend::profiles::{ABOUT_BYTES, ABOUT_GRAPHEMES, AvatarChange, DEFAULT_BIOS, NAME_BYTES, NAME_GRAPHEMES, ProfileEdit};
 use signal_backend::usernames::{self, DISCRIMINATOR_MAX_LENGTH, Reservation, UsernameProblem};
 use signal_backend::{Command, OwnProfile};
 use signal_store::{remaining_count, truncate_text};
@@ -24,15 +24,6 @@ use crate::theme::Palette;
 // The photo staged on the avatar page.
 use crate::views::avatar_editor::Staged as StagedPhoto;
 use crate::views::emoji_picker::{EmojiPicker, PickerEvent};
-
-/// Desktop's preset abouts (`getDefaultBios`).
-const DEFAULT_BIOS: [(&str, &str); 5] = [
-    ("👋", "Speak Freely"),
-    ("🤐", "Encrypted"),
-    ("👍", "Free to chat"),
-    ("☕", "Coffee lover"),
-    ("📵", "Taking a break"),
-];
 
 /// Desktop waits this long after typing before reserving (`INPUT_DELAY_MS`).
 const RESERVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);

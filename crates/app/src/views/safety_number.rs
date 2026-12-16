@@ -63,23 +63,19 @@ pub fn open(state: Entity<AppState>, conversation: ConversationId, name: String,
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(blocks(&number.digits).chunks(4).map(|row| {
+                            .children(signal_backend::safety_number::blocks(&number.digits).chunks(signal_backend::safety_number::BLOCKS_PER_ROW).map(|row| {
                                 div().flex().gap_4().children(row.iter().map(|block| div().child(block.clone())))
                             })),
                     )
                     .child(
-                        div().text_sm().text_color(palette.text_secondary).text_center().child(format!(
-                            "To verify end-to-end encryption with {}, compare the numbers above with their device. \
-                             They can also scan your code with their device.",
-                            name
-                        )),
+                        div().text_sm().text_color(palette.text_secondary).text_center().child(signal_backend::safety_number::explanation(&name)),
                     )
                     .when(verified, |d| {
-                        d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("✓ {} is verified", name)))
+                        d.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(signal_backend::safety_number::verified(&name)))
                     })
                     .child(
                         Button::new("toggle-verified")
-                            .label(if verified { "Clear verification" } else { "Mark as verified" })
+                            .label(signal_backend::safety_number::toggle_label(verified))
                             .when(!verified, |b| b.primary())
                             .when(verified, |b| b.outline())
                             .on_click(move |_, _, cx| {
@@ -346,11 +342,6 @@ fn support_url(debug_log: Option<&str>) -> String {
     }
 }
 
-/// Groups of five, as Signal shows them.
-fn blocks(digits: &str) -> Vec<String> {
-    digits.as_bytes().chunks(5).map(|chunk| String::from_utf8_lossy(chunk).into_owned()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::WindowExt as _;
@@ -499,14 +490,5 @@ mod tests {
             super::support_url(Some("https://debuglogs.org/a/b.gz")),
             "https://support.signal.org/hc/en-us/requests/new?desktop&kt=https%3A%2F%2Fdebuglogs.org%2Fa%2Fb.gz"
         );
-    }
-
-    #[test]
-    fn twelve_blocks_of_five() {
-        let digits: String = (0..60).map(|i| char::from(b'0' + (i % 10) as u8)).collect();
-        let blocks = super::blocks(&digits);
-        assert_eq!(blocks.len(), 12);
-        assert_eq!(blocks[0], "01234");
-        assert_eq!(blocks[11], "56789");
     }
 }
