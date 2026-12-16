@@ -2104,6 +2104,11 @@ impl Actor {
     async fn set_pin(self: Rc<Self>, message_id: i64, pin: bool, duration: Option<u32>) {
         let Some(message) = self.db.message(message_id).await.ok().flatten() else { return };
         let conversation = message.conversation_id.clone();
+        // Nothing is sent to a message request, so nothing changes here
+        // either (Desktop's `canPinMessages`, commit 533c68af).
+        if !self.is_accepted(&conversation).await {
+            return;
+        }
         let author = message.author.clone().unwrap_or_else(|| self.self_aci());
         let Some(author_binary) = Aci::parse_from_service_id_string(&author).map(|a| a.service_id_binary()) else {
             return;

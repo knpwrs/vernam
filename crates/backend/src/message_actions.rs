@@ -30,9 +30,10 @@ pub fn can_reply_or_react_to(message: &Message) -> bool {
 
 /// Whether messages can be pinned in a chat (Desktop's `canPinMessages`):
 /// by whoever may change the group's details (anyone in a 1:1 chat), not in
-/// an ended group nor the Signal chat.
+/// an ended group, the Signal chat nor a message request, where nothing is
+/// sent (commit 533c68af).
 pub fn can_pin(chat: &Conversation) -> bool {
-    !chat.id.is_signal() && chat.can_edit_info && !chat.ended
+    !chat.id.is_signal() && chat.accepted && chat.can_edit_info && !chat.ended
 }
 
 /// Whether a message's menu offers "Pin" or "Unpin" in a chat that allows

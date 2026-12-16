@@ -5452,7 +5452,7 @@ fn message_menu(
         }));
     }
     let (pinned, can_pin, pin_count) = this.read_with(cx, |this, cx| {
-        // Desktop's `canPinMessages`: not in an ended group.
+        // Desktop's `canPinMessages`.
         let can = !this.id.is_signal() && this.state.read(cx).conversation(&this.id).is_some_and(signal_backend::message_actions::can_pin);
         (this.pins.iter().any(|p| p.id == id), can, this.pins.len())
     });
