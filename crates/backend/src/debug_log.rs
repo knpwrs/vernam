@@ -21,7 +21,7 @@ pub fn log_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("logs")
 }
 
-static PHONE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\d{7,12}(\d{3})").unwrap());
+static PHONE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\d{4,12}(\d{3})").unwrap());
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[0-9A-F]{8}-[0-9A-F]{4}-[0-8][0-9A-F]{3}-[089AB][0-9A-F]{3}-[0-9A-F]{9}([0-9A-F]{3})").unwrap()
 });
@@ -176,6 +176,13 @@ pub async fn upload(log: &str, app_version: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacts_short_phone_numbers() {
+        // Seven to nine digits are real numbers too (Desktop commit 1138c51f).
+        assert_eq!(redact("to +2901234 and +15551234567", &[]), "to +[REDACTED]234 and +[REDACTED]567");
+        assert_eq!(redact("+123456 is too short", &[]), "+123456 is too short");
+    }
 
     #[test]
     fn redacts_like_desktop() {
