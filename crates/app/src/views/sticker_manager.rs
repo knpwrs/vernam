@@ -4,7 +4,8 @@
 //! the open chat; here it's a dialog. Installed packs are reordered with
 //! a pack's menu (Move up, Move down) where Desktop drags them. With
 //! `stickerPackHiding` on, a "Shared With You" pack's menu has Hide
-//! (Desktop commits 5edf85d and 8049395).
+//! (Desktop commits 5edf85d and 8049395), and "Hidden sticker packs" lists
+//! those hidden, to unhide (commit 3079fc87).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -12,7 +13,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -39,9 +40,19 @@ pub enum Tab {
 /// down (each `None` where it can't move).
 type Moves = (Option<Vec<Vec<u8>>>, Option<Vec<Vec<u8>>>);
 
-/// Desktop's `UninstallWarning` dialog (as of commit 5edf85d); the hide
-/// dialog says the same.
+/// Desktop's `UninstallWarning` dialog (as of commit 5edf85d).
 const REMOVE_WARNING: &str = "This will remove the sticker pack. You can't add it again without a link or sticker message.";
+
+/// What a pack's row and its menu offer besides opening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// Artist Series and installed packs: Add or Remove.
+    Plain,
+    /// "Shared With You" with `stickerPackHiding` on: Hide too.
+    Hideable,
+    /// A hidden pack: only Unhide (Desktop's `isInstallEnabled: false`).
+    Hidden,
+}
 
 fn cover(pack: &StickerPackSummary, size: f32, palette: Palette) -> AnyElement {
     match &pack.cover {
@@ -73,7 +84,7 @@ pub fn confirm_hide(state: Entity<AppState>, pack: StickerPackSummary, window: &
         let (state, pack) = (state.clone(), pack.clone());
         alert
             .title("Hide Sticker Pack?")
-            .description(REMOVE_WARNING)
+            .description("This will hide the sticker pack from your available packs.")
             .confirm()
             .ok_text("Hide")
             .ok_variant(ButtonVariant::Danger)
@@ -94,9 +105,8 @@ fn hide(state: Entity<AppState>, pack: StickerPackSummary, window: &mut Window, 
         .message("Sticker pack hidden")
         .action(move |_, _, _| {
             let (state, id) = (state.clone(), id.clone());
-            Button::new("sticker-hidden-undo").label("Undo").ghost().small().on_click(move |_, window, cx| {
+            Button::new("sticker-hidden-undo").label("Undo").ghost().small().on_click(move |_, _, cx| {
                 state.read(cx).send(Command::UnhideStickerPack { id: id.clone() });
-                window.push_notification(Notification::new().message("Sticker pack unhidden"), cx);
             })
         })
         // An action keeps a toast up; Desktop's goes after a while.
@@ -105,14 +115,13 @@ fn hide(state: Entity<AppState>, pack: StickerPackSummary, window: &mut Window, 
 }
 
 /// One pack's row (`StickerManagerPackRow`): opens the pack; Install, or
-/// Installed; Add or Remove on right-click, and Hide where `hide` (a
-/// received pack, with `stickerPackHiding` on); in My Stickers, moves.
+/// Installed; its [`RowKind`]'s items on right-click; in My Stickers, moves.
 fn pack_row(
     id: SharedString,
     pack: &StickerPackSummary,
     install_button: bool,
     moves: Option<Moves>,
-    hide: bool,
+    kind: RowKind,
     state: &Entity<AppState>,
     palette: Palette,
 ) -> AnyElement {
@@ -170,6 +179,11 @@ fn pack_row(
                 }
             }
             let (state, pack) = (menu_state.clone(), menu_pack.clone());
+            if kind == RowKind::Hidden {
+                return menu.item(
+                    PopupMenuItem::new("Unhide").on_click(move |_, _, cx| state.read(cx).send(Command::UnhideStickerPack { id: pack.id.clone() })),
+                );
+            }
             let menu = if pack.installed {
                 menu.item(PopupMenuItem::new("Remove").on_click(move |_, window, cx| uninstall(state.clone(), pack.clone(), window, cx)))
             } else {
@@ -177,7 +191,7 @@ fn pack_row(
                     state.read(cx).send(Command::InstallStickerPack { id: pack.id.clone(), key: pack.key.clone() })
                 }))
             };
-            if !hide {
+            if kind != RowKind::Hideable {
                 return menu;
             }
             let (state, pack) = (menu_state.clone(), menu_pack.clone());
@@ -190,6 +204,7 @@ fn pack_row(
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     state.read(cx).send(Command::LoadStickerManager);
     let tab = cx.new(|_| Tab::default());
+    let show_hidden = cx.new(|_| false);
     window.open_dialog(cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let current = *tab.read(cx);
@@ -209,13 +224,13 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
                     .blessed
                     .iter()
                     .enumerate()
-                    .map(|(ix, p)| pack_row(format!("sticker-blessed-{ix}").into(), p, true, None, false, &state, palette))
+                    .map(|(ix, p)| pack_row(format!("sticker-blessed-{ix}").into(), p, true, None, RowKind::Plain, &state, palette))
                     .collect();
                 let received: Vec<AnyElement> = view
                     .received
                     .iter()
                     .enumerate()
-                    .map(|(ix, p)| pack_row(format!("sticker-received-{ix}").into(), p, true, None, hiding, &state, palette))
+                    .map(|(ix, p)| pack_row(format!("sticker-received-{ix}").into(), p, true, None, if hiding { RowKind::Hideable } else { RowKind::Plain }, &state, palette))
                     .collect();
                 div()
                     .flex()
@@ -235,6 +250,34 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
                                     .child("When you receive a sticker from someone, the sticker pack will appear here."),
                             )
                             .children(received)
+                    })
+                    .when(hiding && !view.hidden.is_empty(), |d| {
+                        let (shown, show_hidden) = (*show_hidden.read(cx), show_hidden.clone());
+                        d.child(
+                            div()
+                                .id("sticker-hidden-packs")
+                                .debug_selector(|| "sticker-hidden-packs".into())
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pr_2()
+                                .cursor_pointer()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Hidden sticker packs")
+                                .child(Icon::new(if shown { IconName::ChevronUp } else { IconName::ChevronDown }).size_4())
+                                .on_click(move |_, window, cx| {
+                                    show_hidden.update(cx, |shown, _| *shown = !*shown);
+                                    window.refresh();
+                                })
+                                .test_support(),
+                        )
+                        .when(shown, |d| {
+                            d.children(view.hidden.iter().enumerate().map(|(ix, p)| {
+                                pack_row(format!("sticker-hidden-{ix}").into(), p, false, None, RowKind::Hidden, &state, palette)
+                            }))
+                        })
                     })
                     .into_any_element()
             }
@@ -268,7 +311,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
                     .children(view.installed.iter().enumerate().map(|(ix, p)| {
                         let up = (ix > 0).then(|| moved(ix, ix - 1));
                         let down = (ix + 1 < ids.len()).then(|| moved(ix, ix + 1));
-                        pack_row(format!("sticker-installed-{ix}").into(), p, false, Some((up, down)), false, &state, palette)
+                        pack_row(format!("sticker-installed-{ix}").into(), p, false, Some((up, down)), RowKind::Plain, &state, palette)
                     }))
                     .into_any_element()
             }
@@ -549,9 +592,22 @@ mod tests {
         state.read_with(&cx, |s, _| s.send(Command::UnhideStickerPack { id: garden.id.clone() }));
         wait(&mut cx, "the undo", &mut |cx| lists(cx, &garden.id));
 
-        // Hidden again, then installed (as from a link): unhidden.
+        // Hidden again: listed under "Hidden sticker packs", once opened.
+        assert!(!shows(&mut cx, "sticker-hidden-packs"), "nothing is hidden");
         hide(&mut cx, &garden);
         wait(&mut cx, "the second hide", &mut |cx| !lists(cx, &garden.id));
+        let hidden = cx.read(|cx| state.read(cx).sticker_manager.clone().unwrap().hidden);
+        assert_eq!(hidden.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Garden dots"]);
+        use gpui_kit::test::TestWindowExt as _;
+        let row = |cx: &mut VisualTestContext| cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("sticker-hidden-0").is_some()
+        });
+        assert!(!row(&mut cx), "closed at first");
+        press(&mut cx, "sticker-hidden-packs");
+        assert!(row(&mut cx));
+
+        // Then installed (as from a link): unhidden.
         state.read_with(&cx, |s, _| s.send(Command::InstallStickerPack { id: garden.id.clone(), key: garden.key.clone() }));
         wait(&mut cx, "the install", &mut |cx| received(cx).iter().any(|p| p.id == garden.id && p.installed));
 

@@ -755,14 +755,15 @@ async fn demo_sticker_manager(db: &AppDb, data_dir: &Path) -> crate::stickers::S
     let ids = demo_installed_ids(db).await;
     let hidden = db.hidden_sticker_pack_ids().await.unwrap_or_default();
     let installed = demo_stickers_installed(db, data_dir).await;
+    let (hidden, received) = demo_all_stickers(data_dir)
+        .iter()
+        .map(|p| demo_summary(p, ids.contains(&hex::encode(&p.id))))
+        .partition(|p| hidden.contains(&hex::encode(&p.id)));
     crate::stickers::StickerManagerView {
         installed: installed.iter().map(|p| demo_summary(p, true)).collect(),
         blessed: Vec::new(),
-        received: demo_all_stickers(data_dir)
-            .iter()
-            .filter(|p| !hidden.contains(&hex::encode(&p.id)))
-            .map(|p| demo_summary(p, ids.contains(&hex::encode(&p.id))))
-            .collect(),
+        received,
+        hidden,
     }
 }
 

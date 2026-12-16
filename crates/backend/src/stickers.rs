@@ -88,6 +88,8 @@ pub struct StickerManagerView {
     pub installed: Vec<StickerPackSummary>,
     pub blessed: Vec<StickerPackSummary>,
     pub received: Vec<StickerPackSummary>,
+    /// Packs hidden from `received` (Desktop's `getHiddenStickerPacks`).
+    pub hidden: Vec<StickerPackSummary>,
 }
 
 /// A pack opened in Desktop's `StickerPreviewModal`, its stickers

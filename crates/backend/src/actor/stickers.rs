@@ -111,12 +111,12 @@ impl Actor {
             .collect();
         // Desktop's "Shared With You": every pack we know that isn't the
         // Artist Series or hidden, installed ones included, newest first.
-        let received = rows
+        let (hidden_packs, received) = rows
             .iter()
-            .filter(|r| !hidden.contains(&r.id) && hex::decode(&r.id).is_ok_and(|id| !is_blessed(&id)))
+            .filter(|r| hex::decode(&r.id).is_ok_and(|id| !is_blessed(&id)))
             .filter_map(summary_of_row)
-            .collect();
-        StickerManagerView { installed: installed_summaries, blessed, received }
+            .partition(|p: &StickerPackSummary| hidden.contains(&hex_of(&p.id)));
+        StickerManagerView { installed: installed_summaries, blessed, received, hidden: hidden_packs }
     }
 
     /// The manager opened: what it lists now, then (one pack at a time)
