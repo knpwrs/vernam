@@ -183,17 +183,17 @@ impl Actor {
         }
         // Desktop's `setAndMaybeFetchProfileAvatar`: a new path, a new photo.
         let old_path = self.db.setting(SETTING_AVATAR_URL).await.ok().flatten();
-        if record.avatar_url_path != old_path {
+        if record.avatar != old_path {
             let dir = self.config.data_dir.join("avatars");
             if std::fs::create_dir_all(&dir).is_ok() {
                 let key = self.our_profile_key(manager).await;
                 let saved = self.db.person_avatars().await.unwrap_or_default().into_iter().find(|(s, _)| *s == me).map(|(_, p)| p);
-                let outcome = self.apply_person_photo(manager, &me, record.avatar_url_path.clone(), key, saved.as_deref(), &dir, false).await;
+                let outcome = self.apply_person_photo(manager, &me, record.avatar.clone(), key, saved.as_deref(), &dir, false).await;
                 changed |= outcome.changed();
                 // Only once it's here, so a failed download is tried again
                 // at the next sync.
                 if outcome != PhotoOutcome::DownloadFailed {
-                    let _ = match &record.avatar_url_path {
+                    let _ = match &record.avatar {
                         Some(path) => self.db.set_setting(SETTING_AVATAR_URL, path).await,
                         None => self.db.remove_setting(SETTING_AVATAR_URL).await,
                     };
@@ -372,7 +372,7 @@ impl Actor {
             &manager,
             &[
                 AccountFieldEdit::Name { given: saved.given_name.clone(), family: saved.family_name.clone() },
-                AccountFieldEdit::AvatarPath(avatar_path),
+                AccountFieldEdit::Avatar(avatar_path),
             ],
         )
         .await;

@@ -173,7 +173,9 @@ fn hidden_sticker_pack(record: &presage::proto::HiddenStickerPackRecord) -> Opti
 pub(crate) struct OwnProfileRecord {
     pub given_name: String,
     pub family_name: String,
-    pub avatar_url_path: Option<String>,
+    /// As `profiles::avatar_location` keeps it: a path on CDN 0, or the
+    /// whole URL on another CDN.
+    pub avatar: Option<String>,
     pub profile_key: Option<[u8; 32]>,
     pub username_link: Option<crate::usernames::UsernameLink>,
     /// Desktop's `phoneNumberSharingMode` merge: unset or EVERYBODY share,
@@ -189,7 +191,7 @@ impl OwnProfileRecord {
         Self {
             given_name: account.given_name.trim().to_owned(),
             family_name: account.family_name.trim().to_owned(),
-            avatar_url_path: Some(account.avatar_url_path.clone()).filter(|p| !p.is_empty()),
+            avatar: crate::profiles::avatar_from_record(&account.avatar_url, &account.avatar_url_path),
             profile_key: account.profile_key.as_slice().try_into().ok(),
             username_link: link.map(|l| crate::usernames::UsernameLink {
                 entropy: l.entropy.clone(),
@@ -677,8 +679,9 @@ pub(crate) enum AccountFieldEdit {
     /// `givenName` and `familyName` (Desktop's `toAccountRecord` writes
     /// our profile name there).
     Name { given: String, family: String },
-    /// `avatarUrlPath`: our photo's CDN path (`None`: no photo).
-    AvatarPath(Option<String>),
+    /// `avatarUrl` and `avatarUrlPath`, which it will replace: our
+    /// photo's (`None`: no photo).
+    Avatar(Option<String>),
     /// `username`.
     Username(Option<String>),
     /// `usernameLink`.
@@ -688,6 +691,7 @@ pub(crate) enum AccountFieldEdit {
 const ACCOUNT_GIVEN_NAME: u32 = 2;
 const ACCOUNT_FAMILY_NAME: u32 = 3;
 const ACCOUNT_AVATAR_URL_PATH: u32 = 4;
+const ACCOUNT_AVATAR_URL: u32 = 61;
 const ACCOUNT_USERNAME: u32 = 33;
 const ACCOUNT_USERNAME_LINK: u32 = 35;
 
@@ -698,7 +702,13 @@ impl AccountFieldEdit {
             Self::Name { given, family } => {
                 vec![(ACCOUNT_GIVEN_NAME, given.as_bytes().to_vec()), (ACCOUNT_FAMILY_NAME, family.as_bytes().to_vec())]
             }
-            Self::AvatarPath(path) => vec![(ACCOUNT_AVATAR_URL_PATH, path.clone().unwrap_or_default().into_bytes())],
+            Self::Avatar(avatar) => {
+                let avatar = avatar.as_deref();
+                vec![
+                    (ACCOUNT_AVATAR_URL_PATH, avatar.map(crate::profiles::avatar_path).unwrap_or_default().into_bytes()),
+                    (ACCOUNT_AVATAR_URL, avatar.map(crate::profiles::avatar_url).unwrap_or_default().into_bytes()),
+                ]
+            }
             Self::Username(username) => vec![(ACCOUNT_USERNAME, username.clone().unwrap_or_default().into_bytes())],
             Self::UsernameLink(link) => {
                 let encoded = link
@@ -1976,7 +1986,7 @@ mod tests {
         let link = UsernameLink { entropy: vec![1; 32], server_id: vec![2; 16], color: 5 };
         let edits = [
             AccountFieldEdit::Name { given: "Sam".into(), family: "Rivera".into() },
-            AccountFieldEdit::AvatarPath(Some("profiles/abc".into())),
+            AccountFieldEdit::Avatar(Some("profiles/abc".into())),
             AccountFieldEdit::Username(Some("trail_mix.42".into())),
             AccountFieldEdit::UsernameLink(Some(link.clone())),
         ];
@@ -1984,22 +1994,24 @@ mod tests {
         let account = decode_account(&edited);
         assert_eq!((account.given_name.as_str(), account.family_name.as_str()), ("Sam", "Rivera"));
         assert_eq!((account.avatar_url_path.as_str(), account.username.as_str()), ("profiles/abc", "trail_mix.42"));
+        assert_eq!(account.avatar_url, "https://cdn.signal.org/profiles/abc");
         assert!(account.read_receipts);
         assert!(contains(&edited, b"future account field"));
         let own = OwnProfileRecord::from_record(&account);
         assert_eq!(own.username_link, Some(link));
-        assert_eq!(own.avatar_url_path.as_deref(), Some("profiles/abc"));
+        assert_eq!(own.avatar.as_deref(), Some("profiles/abc"));
         assert!(own.sharing_number, "unset shares, as Desktop merges it");
         // Again changes nothing; clearing leaves the fields out.
         assert_eq!(edit_account_fields(&edited, &edits).unwrap(), None);
         let cleared = edit_account_fields(
             &edited,
-            &[AccountFieldEdit::Username(None), AccountFieldEdit::UsernameLink(None), AccountFieldEdit::AvatarPath(None)],
+            &[AccountFieldEdit::Username(None), AccountFieldEdit::UsernameLink(None), AccountFieldEdit::Avatar(None)],
         )
         .unwrap()
         .unwrap();
         let account = decode_account(&cleared);
         assert_eq!((account.username.as_str(), account.username_link, account.avatar_url_path.as_str()), ("", None, ""));
+        assert_eq!(account.avatar_url, "");
         assert!(contains(&cleared, b"future account field"));
     }
 

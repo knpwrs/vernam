@@ -256,15 +256,56 @@ pub(crate) async fn has_badges(manager: &SignalManager, aci: Aci, key: ProfileKe
 
 /// Downloads and decrypts the photo at `path` with their profile key.
 pub(crate) async fn download_avatar(manager: &SignalManager, path: &str, key: ProfileKey) -> anyhow::Result<Vec<u8>> {
+    let (cdn, path) = avatar_location(path).context("not on a CDN we know")?;
     let service = crate::storage::push_service(manager)?;
     let response = service
-        .request(reqwest::Method::GET, Endpoint::cdn(0, path), HttpAuthOverride::Unidentified)?
+        .request(reqwest::Method::GET, Endpoint::cdn(cdn, path), HttpAuthOverride::Unidentified)?
         .send()
         .await?
         .error_for_status()?;
     let encrypted = response.bytes().await?;
     let photo = ProfileCipher::new(key).decrypt_avatar(&encrypted).map_err(|e| anyhow!("{e:?}"))?;
     Some(photo).filter(|p| !p.is_empty()).context("empty photo")
+}
+
+/// Signal's CDNs, by number (`SignalServers::Production`).
+const CDNS: [(u32, &str); 3] = [(0, "https://cdn.signal.org/"), (2, "https://cdn2.signal.org/"), (3, "https://cdn3.signal.org/")];
+
+/// Which CDN a profile photo is on, and its path there. Photos were only
+/// paths on CDN 0 before Desktop commit 97cbf510; a whole URL can name any
+/// of Signal's CDNs, and nothing else.
+fn avatar_location(avatar: &str) -> Option<(u32, &str)> {
+    if !avatar.contains("://") {
+        return Some((0, avatar));
+    }
+    CDNS.iter().find_map(|(cdn, prefix)| Some((*cdn, avatar.strip_prefix(prefix)?)))
+}
+
+/// A photo's whole URL (Desktop's `getProfileAvatarUrl`,
+/// `ts/util/profileAvatarUrl.preload.ts`).
+pub(crate) fn avatar_url(avatar: &str) -> String {
+    if avatar.contains("://") { avatar.to_owned() } else { format!("{}{avatar}", CDNS[0].1) }
+}
+
+/// A photo's path on its CDN, for clients that only know that (Desktop's
+/// `getProfileAvatarPath`).
+pub(crate) fn avatar_path(avatar: &str) -> String {
+    avatar_location(avatar).map_or(avatar, |(_, path)| path).to_owned()
+}
+
+/// The photo an account record names (Desktop's
+/// `getProfileAvatarUrlFromRecord`). Older clients only update the path, so
+/// it wins unless the URL ends with it. A photo on CDN 0 is kept as its
+/// path, as the server's profiles still give it, so one photo is one name.
+pub(crate) fn avatar_from_record(url: &str, path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let whole = if url.ends_with(&format!("/{path}")) { url } else { path };
+    Some(match avatar_location(whole) {
+        Some((0, path)) => path.to_owned(),
+        _ => whole.to_owned(),
+    })
 }
 
 /// Downloads a badge image from updates2.signal.org.
@@ -443,6 +484,24 @@ mod tests {
 
     fn key() -> ProfileKey {
         ProfileKey::create([9; 32])
+    }
+
+    #[test]
+    fn a_photo_is_a_path_on_cdn_0_or_a_whole_url() {
+        let path = "profiles/abc";
+        assert_eq!(avatar_url(path), "https://cdn.signal.org/profiles/abc");
+        // The URL, when it's the same photo; on CDN 0 that's its path.
+        assert_eq!(avatar_from_record("https://cdn3.signal.org/profiles/abc", path).as_deref(), Some("https://cdn3.signal.org/profiles/abc"));
+        assert_eq!(avatar_from_record("https://cdn.signal.org/profiles/abc", path).as_deref(), Some(path));
+        // An older client changed or removed the photo.
+        assert_eq!(avatar_from_record("https://cdn3.signal.org/profiles/old", path).as_deref(), Some(path));
+        assert_eq!(avatar_from_record("https://cdn3.signal.org/profiles/old", ""), None);
+        assert_eq!(avatar_from_record("", path).as_deref(), Some(path));
+        assert_eq!(avatar_path("https://cdn3.signal.org/profiles/abc"), path);
+        // Only Signal's CDNs are asked.
+        assert_eq!(avatar_location("https://cdn3.signal.org/profiles/abc"), Some((3, path)));
+        assert_eq!(avatar_location("https://example.org/profiles/abc"), None);
+        assert_eq!(avatar_location("https://cdn3.signal.org.example.org/profiles/abc"), None);
     }
 
     /// libsignal's own test vectors (`profile_key_version.rs`), as hex.
