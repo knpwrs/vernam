@@ -1024,6 +1024,7 @@ impl App {
         // status stops announcing them.
         // (The list read in flight is one at a time, started at `last_load`.)
         if let Some(unseen) = &self.notify.unseen
+            && !unseen.group_gone
             && self.last_load.is_some_and(|started| started > unseen.at)
             && !unseen.chats.iter().any(|id| self.conversation(id).is_some_and(signal_backend::chat_actions::is_unread))
         {
@@ -1091,7 +1092,7 @@ impl App {
         if let Some(index) = self.listed().iter().position(|c| c.id == id) {
             self.cursor = index;
         }
-        let members = self.conversation(&id).map(|c| c.members.clone()).unwrap_or_default();
+        let group = self.conversation(&id).filter(|c| c.id.as_group().is_some()).cloned();
         let same = self.chat.as_ref().is_some_and(|chat| chat.id == id);
         if same && at.is_none() {
             return;
@@ -1144,10 +1145,14 @@ impl App {
         }
         self.chat = Some(chat);
         self.load_pins();
-        if !members.is_empty() {
+        if let Some(group) = group {
             let db = self.backend.db().clone();
             let conversation = id.clone();
-            self.query(async move { db.display_names(&members).await.unwrap_or_default() }, move |names| Msg::Names { conversation, names });
+            let names = async move {
+                let people = signal_backend::notice_text::people_to_name(&db, &group).await;
+                db.display_names(&people).await.unwrap_or_default()
+            };
+            self.query(names, move |names| Msg::Names { conversation, names });
         }
     }
 
@@ -1523,6 +1528,7 @@ impl App {
             Event::Incoming { conversation, message_id, mentions_me, replies_to_me } => {
                 self.on_incoming(conversation, message_id, signal_backend::notifications::Mentions { mentions_me, replies_to_me })
             }
+            Event::GroupGone { conversation, message_id } => self.on_group_gone(conversation, message_id),
             Event::AccountSettingsChanged => self.load_prefs(),
             event @ (Event::OwnProfileChanged
             | Event::ProfileSaved(_)

@@ -334,6 +334,111 @@ pub struct GroupChangeSummary {
     pub membership: Option<MembershipChange>,
     /// Someone else added us outright (Desktop's `addedBy`): who.
     pub added_by: Option<String>,
+    /// The group's messages are to be deleted here: we were removed, or the
+    /// group was ended, with that asked for ([`mark_delete_data`]).
+    pub delete_data: bool,
+}
+
+/// What a group change's sender asked to have deleted, as it came.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteRequest {
+    pub data: presage::proto::group_context_v2::DeleteData,
+    /// Who sent the message the change came in.
+    pub sender: String,
+    /// The change is being made here, and still has to go to the members.
+    pub sending: bool,
+}
+
+/// Notes on a change's summary who has the group's messages deleted on
+/// their devices (Desktop's `applyGroupChange` and `extractDiffs` with
+/// `p2pGroupChangeOptions.deleteData`).
+///
+/// The group server signs the change but never sees the request to delete,
+/// so it counts only from the admin who made the change. Desktop takes it
+/// from whoever sent the change; here a member passing on someone's removal
+/// can't add to it.
+pub fn mark_delete_data(
+    summary: &mut GroupChangeSummary,
+    changes: &presage::libsignal_service::groups_v2::GroupChanges,
+    me: &str,
+    request: &DeleteRequest,
+) {
+    use signal_store::{GroupNotice, Notice};
+    if request.sender != changes.editor.service_id_string() {
+        return;
+    }
+    let named = |member: &str| request.data.member_acis.iter().any(|aci| aci_from_bytes(aci).as_deref() == Some(member));
+    let terminate = request.data.terminate == Some(true);
+    for notice in &mut summary.notices {
+        match notice {
+            Notice::Group { change: GroupNotice::Removed { member, delete_data }, .. } => {
+                *delete_data = named(member.as_deref().unwrap_or(me));
+                summary.delete_data |= *delete_data && member.is_none();
+            }
+            Notice::Group { change: GroupNotice::Ended { delete_data }, .. } => {
+                *delete_data = terminate;
+                summary.delete_data |= terminate;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Takes back what [`mark_delete_data`] noted of our own copy, when
+/// [`deletes_group_data`] keeps it.
+pub fn keeps_group_data(summary: &mut GroupChangeSummary) {
+    use signal_store::{GroupNotice, Notice};
+    summary.delete_data = false;
+    for notice in &mut summary.notices {
+        if let Notice::Group { change: GroupNotice::Removed { member: None, delete_data } | GroupNotice::Ended { delete_data }, .. } = notice {
+            *delete_data = false;
+        }
+    }
+}
+
+/// An ACI from its 16 bytes.
+fn aci_from_bytes(bytes: &[u8]) -> Option<String> {
+    let bytes: [u8; 16] = bytes.try_into().ok()?;
+    Some(Aci::from(presage::libsignal_service::prelude::Uuid::from_bytes(bytes)).service_id_string())
+}
+
+/// Whether a group we were removed from, and whose data was deleted, has us
+/// again: presage emptied its copy then ([`emptied_group`]) and fetches it
+/// again for a newer `revision`, which fails while we're out. Also tells a
+/// removal that came late, from before `revision`.
+pub fn added_back(group: &presage::model::groups::Group, me: &str, revision: u32) -> bool {
+    group.revision >= revision && group.members.iter().any(|m| m.aci.service_id_string() == me)
+}
+
+/// presage's copy of a group whose data was deleted: its name and revision
+/// stay.
+pub fn emptied_group(group: presage::model::groups::Group) -> presage::model::groups::Group {
+    presage::model::groups::Group {
+        title: group.title,
+        avatar: String::new(),
+        disappearing_messages_timer: None,
+        access_control: None,
+        revision: group.revision,
+        members: Vec::new(),
+        pending_members: Vec::new(),
+        requesting_members: Vec::new(),
+        invite_link_password: Vec::new(),
+        description: None,
+    }
+}
+
+/// Whether a change that asks for the group's messages to be deleted has
+/// them deleted here: only as we leave or it ends (Desktop's `justLeft` and
+/// `justTerminated`), and only for a change no older than the group as we
+/// know it. A removal from before we were added back is still validly
+/// signed, and sent again would otherwise delete everything since.
+///
+/// `version` is the change's, `known` the group's as we have it; `member`
+/// and `ended` are where we stood before the change.
+pub fn deletes_group_data(summary: &GroupChangeSummary, version: u32, known: Option<u32>, member: bool, ended: bool) -> bool {
+    let just_left = summary.left && member;
+    let just_ended = summary.ended && !ended;
+    summary.delete_data && (just_left || just_ended) && known.is_none_or(|known| version >= known)
 }
 
 /// How a group change moved us.
@@ -429,7 +534,7 @@ pub fn summarize_group_change(
             GroupChange::DeleteMember(aci) => {
                 let member = person(aci.service_id_string());
                 summary.left |= member.is_none();
-                GroupNotice::Removed { member }
+                GroupNotice::Removed { member, delete_data: false }
             }
             GroupChange::ModifyMemberRole { aci, role } => {
                 GroupNotice::Admin { member: person(aci.service_id_string()), admin: *role == Role::Administrator }
@@ -488,7 +593,7 @@ pub fn summarize_group_change(
             }
             GroupChange::TerminateGroup => {
                 summary.ended = true;
-                GroupNotice::Ended
+                GroupNotice::Ended { delete_data: false }
             }
             GroupChange::Timer(timer) => {
                 let seconds = timer.as_ref().map_or(0, |t| t.duration);
@@ -607,6 +712,7 @@ pub fn group_state_of(
         requests,
         banned: stored.banned.clone(),
         membership,
+        data_deleted: stored.data_deleted,
     }
 }
 
@@ -639,6 +745,13 @@ pub fn apply_to_group_state(summary: &GroupChangeSummary, state: &mut signal_sto
             state.banned.push(banned.clone());
         }
     }
+    // Desktop clears `deleteData` when we're added again.
+    if matches!(
+        summary.membership,
+        Some(MembershipChange::Invited { .. } | MembershipChange::Requesting | MembershipChange::Joined)
+    ) {
+        state.data_deleted = false;
+    }
     match &summary.membership {
         Some(MembershipChange::Invited { by }) => state.membership = Membership::Invited { by: Some(by.clone()) },
         // The password is the caller's to keep (it isn't in the change).
@@ -665,14 +778,27 @@ fn data_message_of(content: &Content) -> Option<&DataMessage> {
 }
 
 /// A group change carried by an incoming message (or our own sync
-/// transcript): the group's master key, the signed change and when.
-pub fn group_change_of(content: &Content) -> Option<([u8; 32], Vec<u8>, i64)> {
+/// transcript).
+pub struct ReceivedGroupChange {
+    /// The group's master key.
+    pub key: [u8; 32],
+    /// The signed change.
+    pub change: Vec<u8>,
+    pub at: i64,
+    pub delete: Option<DeleteRequest>,
+}
+
+pub fn group_change_of(content: &Content) -> Option<ReceivedGroupChange> {
     let data = data_message_of(content)?;
     let context = data.group_v2.as_ref()?;
     let change = context.group_change.clone().filter(|c| !c.is_empty())?;
     let key: [u8; 32] = context.master_key.as_deref()?.try_into().ok()?;
     let at = data.timestamp.map_or_else(|| content.metadata.client_timestamp.timestamp_millis(), |t| t as i64);
-    Some((key, change, at))
+    let delete = context
+        .delete_data
+        .clone()
+        .map(|data| DeleteRequest { data, sender: content.metadata.sender.service_id_string(), sending: false });
+    Some(ReceivedGroupChange { key, change, at, delete })
 }
 
 /// The group a message was sent in and the group revision its sender had.

@@ -28,6 +28,7 @@ impl App {
             "description" => self.describe(rest),
             "add" => self.add_members(rest),
             "leave" => self.leave(),
+            "endgroup" if rest.trim() == "delete" => self.end_group_and_delete(),
             "endgroup" => self.end_group(),
             "link" => self.group_link(rest),
             "permissions" => self.permissions(rest),
@@ -197,7 +198,8 @@ impl App {
             Some(Target::Member(sid)) if *sid == me => "Esc close".to_owned(),
             Some(Target::Member(sid)) if actions::can_manage_member(chat, &me, sid) => {
                 let admin = if chat.admins.contains(sid) { "a remove as admin" } else { "a make admin" };
-                format!("Enter message · s safety number · {admin} · r remove · Esc close")
+                let delete = if self.backend.remote_config().group_super_remove_send() { " · d remove and delete messages" } else { "" };
+                format!("Enter message · s safety number · {admin} · r remove{delete} · Esc close")
             }
             Some(Target::Member(_)) => "Enter message · s safety number · Esc close".to_owned(),
             Some(Target::Request(_)) if admin => "y approve · n deny · Esc close".to_owned(),
@@ -247,7 +249,13 @@ impl App {
             (Target::Member(sid), 'r') if actions::can_manage_member(&chat, &me, sid) => {
                 let asked = actions::remove_member(&self.name_of(sid, &looked_up), with_link);
                 if self.panel_confirmed('r', &target, &asked) {
-                    self.send(Command::RemoveFromGroup { conversation: id, service_id: sid.clone() });
+                    self.send(Command::RemoveFromGroup { conversation: id, service_id: sid.clone(), delete_data: false });
+                }
+            }
+            (Target::Member(sid), 'd') if actions::can_manage_member(&chat, &me, sid) && self.backend.remote_config().group_super_remove_send() => {
+                let asked = actions::remove_and_delete(&self.name_of(sid, &looked_up), &chat.title);
+                if self.panel_confirmed('d', &target, &asked) {
+                    self.remove_and_delete(id, sid.clone());
                 }
             }
             (Target::Request(sid), 'y' | 'n') if admin => {
@@ -411,7 +419,7 @@ impl App {
         let [first, second] = actions::end_group(&chat.title);
         if self.command_asked("endgroup2") {
             if self.command_confirmed("endgroup2", &second, "Enter again to end the group") {
-                self.send(Command::EndGroup { conversation: chat.id });
+                self.send(Command::EndGroup { conversation: chat.id, delete_data: false });
                 return true;
             }
             return false;
@@ -420,6 +428,71 @@ impl App {
             // The second question.
             self.command_confirmed("endgroup2", &second, "Enter again to end the group");
         }
+        false
+    }
+
+    /// Those of `people` whose devices can't delete a group's messages,
+    /// then `then` with them; profiles not read yet are asked for.
+    fn unable_then(&mut self, people: Vec<String>, then: impl FnOnce(&mut App, Vec<String>) + Send + 'static) {
+        let db = self.backend.db().clone();
+        self.query_then(async move { actions::unable_to_delete(&db, people).await }, move |app, unable| {
+            for service_id in unable.to_load {
+                app.send(Command::LoadProfile { service_id });
+            }
+            then(app, unable.people);
+        });
+    }
+
+    /// Removes someone and deletes the group's messages on their devices,
+    /// or says they can't.
+    fn remove_and_delete(&mut self, conversation: ConversationId, service_id: String) {
+        self.unable_then(vec![service_id.clone()], move |app, unable| {
+            if unable.is_empty() {
+                app.send(Command::RemoveFromGroup { conversation, service_id, delete_data: true });
+            } else {
+                app.say(actions::DELETE_UNAVAILABLE);
+            }
+        });
+    }
+
+    /// `/endgroup delete`: ends it and deletes its messages on everyone's
+    /// devices, asking first, and again where some can't.
+    fn end_group_and_delete(&mut self) -> bool {
+        const THEN: &str = "Enter again to end it and delete its messages";
+        let Some(chat) = self.open_group_chat() else { return true };
+        if !actions::can_end(&chat, &self.me(), &self.backend.remote_config()) {
+            self.say(if !actions::in_group(&chat) { "You're no longer in this group" } else { "Only admins can end this group" });
+            return true;
+        }
+        if !self.backend.remote_config().group_super_remove_send() {
+            self.say("Deleting a group's messages for everyone isn't available yet: /endgroup ends it");
+            return true;
+        }
+        // Who can't was shown already.
+        if self.command_asked("endgroup-unable") {
+            self.command_confirmed("endgroup-unable", &actions::some_cannot_delete(), THEN);
+            self.send(Command::EndGroup { conversation: chat.id, delete_data: true });
+            return true;
+        }
+        if !self.command_confirmed("endgroup-delete", &actions::end_and_delete(&chat.title), THEN) {
+            return false;
+        }
+        let me = self.me();
+        self.unable_then(chat.members.clone(), move |app, unable| {
+            if unable.is_empty() {
+                return app.send(Command::EndGroup { conversation: chat.id, delete_data: true });
+            }
+            // Asked about the chat that's open: not once another is.
+            if app.chat.as_ref().is_none_or(|open| open.id != chat.id) {
+                return;
+            }
+            let mut asked = actions::some_cannot_delete();
+            let names = actions::unable_names(&unable, &me, |sid| app.name_of(sid, &HashMap::new()));
+            // Who comes first: the status line cuts off what doesn't fit.
+            asked.title = format!("{}: {}.", asked.title, names.join(", "));
+            app.command_confirmed("endgroup-unable", &asked, THEN);
+        });
+        // The command stays typed, for Enter to answer what comes.
         false
     }
 

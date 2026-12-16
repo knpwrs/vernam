@@ -58,9 +58,18 @@ pub(crate) struct RemoteProfile {
     /// Our own profile's payment address, kept as the server has it
     /// (encrypted) so a write keeps it, as Desktop does.
     pub payment_address: Option<String>,
-    /// Their devices all take a private reply to a group message (the
-    /// profile's `replyPrivately` capability, Desktop commit 0a01c0b).
+    pub capabilities: Capabilities,
+}
+
+/// What all of someone's devices can do, as their profile says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Take a private reply to a group message (`replyPrivately`, Desktop
+    /// commit 0a01c0b).
     pub reply_privately: bool,
+    /// Delete a group's messages when an admin removes them and asks for it
+    /// (`adminRemoveAndDelete`, commit f53f1eb3).
+    pub remove_and_delete: bool,
 }
 
 /// The version of `key` for `aci` as the profile endpoints take it: hex.
@@ -83,10 +92,10 @@ pub(crate) async fn fetch(manager: &SignalManager, aci: Aci, key: ProfileKey) ->
     Ok(decode(&json, key))
 }
 
-/// Their profile's `replyPrivately` capability, from an unversioned
+/// Their profile's capabilities, from an unversioned
 /// fetch, which needs no profile key (Desktop's `getProfile` without
 /// one reads capabilities the same way).
-pub(crate) async fn fetch_reply_privately(manager: &SignalManager, aci: Aci) -> anyhow::Result<bool> {
+pub(crate) async fn fetch_capabilities(manager: &SignalManager, aci: Aci) -> anyhow::Result<Capabilities> {
     let service = crate::storage::push_service(manager)?;
     let uuid: presage::libsignal_service::prelude::Uuid = aci.into();
     let response = service
@@ -95,12 +104,13 @@ pub(crate) async fn fetch_reply_privately(manager: &SignalManager, aci: Aci) -> 
         .await?
         .error_for_status()?;
     let json: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
-    Ok(reply_privately(&json))
+    Ok(capabilities(&json))
 }
 
-/// Whether a profile response names the `replyPrivately` capability.
-fn reply_privately(json: &serde_json::Value) -> bool {
-    json["capabilities"]["replyPrivately"].as_bool() == Some(true)
+/// The capabilities a profile response names.
+fn capabilities(json: &serde_json::Value) -> Capabilities {
+    let has = |name: &str| json["capabilities"][name].as_bool() == Some(true);
+    Capabilities { reply_privately: has("replyPrivately"), remove_and_delete: has("adminRemoveAndDelete") }
 }
 
 /// A profile response decrypted with their key. Fields that don't decrypt
@@ -135,7 +145,7 @@ pub(crate) fn decode(json: &serde_json::Value, key: ProfileKey) -> RemoteProfile
         },
         badges,
         payment_address: json["paymentAddress"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
-        reply_privately: reply_privately(json),
+        capabilities: capabilities(json),
     }
 }
 
@@ -617,13 +627,16 @@ mod tests {
     }
 
     #[test]
-    fn the_reply_privately_capability_is_read() {
+    fn capabilities_are_read() {
         // Desktop's `OBSERVED_CAPABILITY_KEYS` (commit 0a01c0b).
         let with = serde_json::json!({ "capabilities": { "replyPrivately": true, "storage": true } });
-        assert!(decode(&with, key()).reply_privately);
+        assert!(decode(&with, key()).capabilities.reply_privately);
         let without = serde_json::json!({ "capabilities": { "storage": true } });
-        assert!(!decode(&without, key()).reply_privately);
-        assert!(!decode(&serde_json::json!({}), key()).reply_privately);
+        assert!(!decode(&without, key()).capabilities.reply_privately);
+        assert!(!decode(&serde_json::json!({}), key()).capabilities.reply_privately);
+        assert!(!decode(&with, key()).capabilities.remove_and_delete);
+        let deletes = serde_json::json!({ "capabilities": { "adminRemoveAndDelete": true } });
+        assert_eq!(decode(&deletes, key()).capabilities, Capabilities { reply_privately: false, remove_and_delete: true });
     }
 
     #[test]

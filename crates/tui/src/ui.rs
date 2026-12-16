@@ -910,12 +910,13 @@ fn draw_chat(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, timeline_area);
     app.timeline_rows = inner.height;
     let group = conversation.id.as_group().is_some();
+    let admin = signal_backend::group_actions::we_are_admin(&conversation, app.our_aci.as_deref().unwrap_or_default());
     let audio = crate::media_ui::audio_progress(app);
     let App { chat, images, graphics, titles, want_older, want_newer, want_fetch, video, voice, .. } = app;
     if let Some(chat) = chat.as_mut() {
         let covered = video.covered;
         let audio = (audio, &voice.waves);
-        draw_timeline(frame, chat, images, graphics, titles, group, inner, covered, audio, want_older, want_newer, want_fetch);
+        draw_timeline(frame, chat, images, graphics, titles, (group, admin), inner, covered, audio, want_older, want_newer, want_fetch);
     }
     let recording = crate::media_ui::recording(app, area.width.saturating_sub(4));
 
@@ -1018,7 +1019,7 @@ fn draw_timeline(
     images: &mut Images,
     graphics: &Graphics,
     titles: &std::collections::HashMap<String, String>,
-    group: bool,
+    (group, admin): (bool, bool),
     area: Rect,
     covered: bool,
     (audio, waves): (Option<timeline::AudioProgress>, &std::collections::HashMap<std::path::PathBuf, Option<crate::app::voice::Wave>>),
@@ -1037,7 +1038,7 @@ fn draw_timeline(
         let name = move |sid: &str| timeline::names_from(titles, &names, sid);
         let highlight = chat.highlight.map(|(id, _)| id);
         let pinned = chat.pins.clone();
-        let cx = timeline::Context { width, height: area.height, graphics, name: &name, group, highlight, selected: chat.selected, pinned: &pinned, audio, waves };
+        let cx = timeline::Context { width, height: area.height, graphics, name: &name, group, admin, highlight, selected: chat.selected, pinned: &pinned, audio, waves };
         chat.laid = Some((size, chat.version, timeline::layout(&chat.messages, &cx)));
     }
     let Some((_, _, laid)) = &chat.laid else { return };
@@ -1313,9 +1314,9 @@ const HELP: &[(&str, &str)] = &[
     ("/call  /video", "Call the chat (in a group, start or join its call)"),
     ("/history  /createlink", "Call history: call back, join or delete links; make a call link"),
     ("/join <link>  /devices", "Join a call link or a group link; choose the camera, microphone and speakers"),
-    ("/group", "Group settings: members (a admin, r remove), requests (y n), invites, link, permissions"),
+    ("/group", "Group settings: members (a admin, r remove, d remove and delete messages), requests (y n), invites, link, permissions"),
     ("/rename  /description", "Rename the group, or change its description (- clears it)"),
-    ("/add  /leave  /endgroup", "Add people by name or number, leave the group, or end it (admins)"),
+    ("/add  /leave  /endgroup", "Add people by name or number, leave the group, or end it (admins; /endgroup delete deletes its messages)"),
     ("/link  /permissions", "The group link (on, off, reset, approval on|off); who may add, edit, send"),
     ("/safety", "The safety number, to compare and mark verified (v)"),
     ("h ←  j k  l →", "From a tab's list, the rail: ↑↓ change tabs, → back to the list (or click a tab)"),

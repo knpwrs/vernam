@@ -1892,7 +1892,7 @@ fn group_settings_show_members_and_admins_manage_them() {
     demo.key(KeyCode::Char('r'));
     assert_eq!(
         demo.asking(),
-        "Remove \"Ana Souza\" from the group? They will not be able to rejoin via the group link. Press r again to remove from group."
+        "Remove “Ana Souza” from the group? They will be notified that you removed them from the group. They will not be able to rejoin via the group link. Press r again to remove."
     );
     demo.key(KeyCode::Char('r'));
     demo.until("Ana removed", |app| app.open_conversation().is_some_and(|c| !c.members.contains(&ana)));
@@ -1947,6 +1947,53 @@ fn group_commands_rename_link_add_and_leave() {
     demo.until("left", |app| app.open_conversation().is_some_and(|c| c.left));
     demo.command("/rename Again");
     assert_eq!(demo.notice(), "You're no longer in this group");
+}
+
+#[test]
+fn only_admins_hear_whose_messages_were_deleted() {
+    use signal_store::{GroupNotice, Notice};
+    let mut demo = Demo::start();
+    demo.open_loaded("Maple St house 🏠");
+    let gone = GroupNotice::Removed { member: Some("bob".into()), delete_data: true };
+    let notice = Notice::Group { by: Some("alice".into()), change: gone };
+    let chat = demo.app.chat.as_mut().unwrap();
+    chat.messages.last_mut().unwrap().notice = Some(notice);
+    chat.version += 1;
+    assert!(demo.draw().contains("deleted the group messages on their device"));
+    let id = demo.app.open_conversation().unwrap().id.clone();
+    let chat = demo.app.conversations.iter_mut().find(|c| c.id == id).unwrap();
+    chat.admins.clear();
+    demo.app.chat.as_mut().unwrap().version += 1;
+    let screen = demo.draw();
+    assert!(screen.contains(" removed ") && !screen.contains("deleted the group messages"), "{screen}");
+}
+
+#[test]
+fn removing_and_ending_can_delete_messages() {
+    use crate::panel::Target;
+    let mut demo = Demo::start();
+    demo.open_loaded("Maple St house 🏠");
+    demo.command("/group");
+    // Leo's devices can't: nothing changes.
+    let leo = demo.chat("Leo Martin").unwrap().id.as_direct().unwrap().to_owned();
+    demo.choose(Target::Member(leo.clone()));
+    demo.until("the flag", |app| app.backend().remote_config().group_super_remove_send());
+    assert!(demo.draw().contains("d remove and delete messages"));
+    demo.key(KeyCode::Char('d'));
+    assert!(demo.asking().starts_with("Remove “Leo Martin” and delete group messages from their device?"), "{}", demo.asking());
+    demo.key(KeyCode::Char('d'));
+    demo.until("who can't", |app| app.notice.as_ref().is_some_and(|(text, _)| text == signal_backend::group_actions::DELETE_UNAVAILABLE));
+    assert!(demo.app.open_conversation().unwrap().members.contains(&leo));
+    // Ending it names him, then goes ahead for everyone else.
+    demo.key(KeyCode::Esc);
+    demo.command("/endgroup delete");
+    assert!(demo.notice().starts_with("End “Maple St house 🏠” and delete the group messages for everybody?"), "{}", demo.notice());
+    demo.key(KeyCode::Enter);
+    demo.until("some can't", |app| app.notice.as_ref().is_some_and(|(text, _)| text.starts_with("Some members cannot delete messages: ") && text.contains("Leo Martin. Delete messages is")));
+    assert!(!demo.app.open_conversation().unwrap().ended);
+    demo.key(KeyCode::Enter);
+    demo.until("ended and deleted", |app| app.open_conversation().is_some_and(|c| c.data_deleted()));
+    assert_eq!(demo.app.cant_send(), Some("This group has ended"));
 }
 
 #[test]
@@ -3105,6 +3152,30 @@ fn new_messages_read_elsewhere_leave_the_terminals_status() {
     // Read on the phone: the read sync's reload drops it, no key needed.
     demo.app.backend().send(signal_backend::Command::MarkRead { conversation: ana.0.clone() });
     demo.until("forgotten", |app| app.notify.unseen.is_none());
+}
+
+#[test]
+fn a_groups_end_stays_in_the_status_until_a_key() {
+    use signal_store::{GroupNotice, Notice};
+    let mut demo = Demo::start();
+    let (group, _) = newest_in(&demo, "Saturday hikes 🥾");
+    let db = demo.app.backend().db().clone();
+    let chat = group.clone();
+    let notice = Notice::Group { by: Some("someone".into()), change: GroupNotice::Ended { delete_data: false } };
+    let at = chrono::Utc::now().timestamp_millis();
+    let insert = demo.app.backend().spawn(async move { db.insert_notice(&chat, at, &notice).await.unwrap().unwrap() });
+    let message_id = futures::executor::block_on(insert);
+    demo.app.backend().send(signal_backend::Command::MarkRead { conversation: group.clone() });
+    settle(&mut demo);
+    demo.app.handle(Msg::Backend(signal_backend::Event::GroupGone { conversation: group, message_id }));
+    demo.until("the notification", |app| app.notify.unseen.as_ref().is_some_and(|u| u.newest.contains("ended the group")));
+    // The chat's read already, and a reload doesn't take it as seen.
+    demo.app.handle(Msg::Backend(signal_backend::Event::ConversationsChanged));
+    settle(&mut demo);
+    settle(&mut demo);
+    assert!(demo.app.messages_status().is_some());
+    demo.key(KeyCode::Down);
+    assert!(demo.app.notify.unseen.is_none());
 }
 
 #[test]

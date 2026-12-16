@@ -46,6 +46,7 @@ pub mod stories;
 pub mod story_creator;
 pub mod story_privacy;
 pub mod story_viewer;
+pub mod super_remove;
 pub mod syncing;
 #[cfg(test)]
 pub mod test_support;

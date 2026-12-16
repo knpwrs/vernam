@@ -189,6 +189,33 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
         let (end_state, end_chat) = (state.clone(), conversation.clone());
         let admin = crate::views::group_admin::we_are_admin(&conversation, &me);
         let in_group = !conversation.left && !conversation.ended;
+        // Nothing to show of its members: they were deleted.
+        let deleted = conversation.data_deleted();
+        // Desktop offers these for a group that ended or was deleted
+        // (`ConversationDetailsActions`).
+        let over = (conversation.ended || deleted).then(|| {
+            let archived = conversation.archived;
+            let (archive_state, archive_id) = (state.clone(), conversation.id.clone());
+            let (delete_state, delete_id) = (state.clone(), conversation.id.clone());
+            div()
+                .flex()
+                .gap_2()
+                .child(div().debug_selector(|| "group-archive".into()).child(
+                    Button::new("group-archive").label(if archived { "Unarchive" } else { "Archive" }).outline().small().on_click(
+                        move |_, window, cx| {
+                            let change = signal_backend::ChatChange::Archived(!archived);
+                            archive_state.read(cx).send(Command::SetChat { conversation: archive_id.clone(), change });
+                            window.close_all_dialogs(cx);
+                        },
+                    ),
+                ))
+                .child(div().debug_selector(|| "group-delete".into()).child(
+                    Button::new("group-delete").label("Delete").danger().small().on_click(move |_, window, cx| {
+                        window.close_all_dialogs(cx);
+                        crate::views::chat_menu::confirm_delete_chat(delete_state.clone(), delete_id.clone(), window, cx);
+                    }),
+                ))
+        });
         let link_on = conversation.group_state.link.is_some();
         let pending = crate::views::group_admin::pending_count(&conversation);
         let panel = |id: &'static str, label: String| Button::new(id).label(label).outline().small();
@@ -249,6 +276,21 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
                         .child("This group has ended"),
                 )
             })
+            // `ConversationDetails__NoLongerMemberBanner`.
+            .when(conversation.left && !conversation.ended && conversation.group_state.membership == signal_store::Membership::Member, |d| {
+                d.child(
+                    div()
+                        .id("group-left-banner")
+                        .debug_selector(|| "group-left-banner".into())
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(palette.row_hover)
+                        .text_sm()
+                        .text_center()
+                        .child("You’re no longer a member of this group"),
+                )
+            })
             .when_some(photo, |d, photo| d.child(photo))
             .when(editable, |d| {
                 d.child(div().flex().flex_col().gap_1().child(field("Group name")).child(Input::new(&title)))
@@ -296,9 +338,9 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
                         .child(div().text_xs().text_color(palette.text_secondary).child("Shown next to your name in this group. Up to 24 characters; leave it empty to remove it.")),
                 )
             })
-            .child(panels)
+            .when(in_group, |d| d.child(panels))
             .child(div().child(chat_color_button(&state, &conversation.id, cx)))
-            .child(field("Members"))
+            .when(!deleted, |d| d.child(field("Members")))
             // Desktop's `canAddNewMembers`.
             .when(conversation.can_add_members && !conversation.left && !conversation.ended, |d| {
                 let (state, chat) = (state.clone(), conversation.clone());
@@ -307,7 +349,8 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
                     crate::views::new_group::open_add_members(state.clone(), chat.clone(), window, cx);
                 })))
             })
-            .child(div().id("group-members").max_h(px(260.)).overflow_y_scroll().children(member_rows))
+            .when(!deleted, |d| d.child(div().id("group-members").max_h(px(260.)).overflow_y_scroll().children(member_rows)))
+            .when_some(over, |d, over| d.child(over))
             // Desktop doesn't offer leaving an ended group.
             .when(!conversation.left && !conversation.ended, |d| {
                 d.child(Button::new("group-leave").label("Leave group").danger().on_click(move |_, window, cx| {
@@ -319,7 +362,7 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
                 d.child(div().debug_selector(|| "group-end".into()).child(Button::new("group-end").label("End group").danger().on_click(
                     move |_, window, cx| {
                         window.close_all_dialogs(cx);
-                        confirm_end(end_state.clone(), end_chat.clone(), window, cx);
+                        crate::views::super_remove::confirm_end(end_state.clone(), end_chat.clone(), window, cx);
                     },
                 )))
             }),
@@ -382,39 +425,6 @@ fn nickname_rows(state: Entity<AppState>, conversation: Conversation, nickname: 
                     }),
             )
         })
-}
-
-/// Desktop's two confirmations before ending a group
-/// (`ConversationDetailsActions`): what it means, then whether you're sure.
-pub fn confirm_end(state: Entity<AppState>, conversation: Conversation, window: &mut Window, cx: &mut App) {
-    let [first, second] = signal_backend::group_actions::end_group(&conversation.title);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (state, id, second) = (state.clone(), conversation.id.clone(), second.clone());
-        alert
-            .title(SharedString::from(first.title.clone()))
-            .description(SharedString::from(first.body.clone()))
-            .confirm()
-            .ok_text(first.ok)
-            .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-            .on_ok(move |_, window, cx| {
-                window.close_all_dialogs(cx);
-                let (state, id, second) = (state.clone(), id.clone(), second.clone());
-                window.open_alert_dialog(cx, move |alert, _, _| {
-                    let (state, id) = (state.clone(), id.clone());
-                    alert
-                        .description(SharedString::from(second.body.clone()))
-                        .confirm()
-                        .ok_text(second.ok)
-                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                        .on_ok(move |_, window, cx| {
-                            state.read(cx).send(Command::EndGroup { conversation: id.clone() });
-                            window.close_all_dialogs(cx);
-                            true
-                        })
-                });
-                false
-            })
-    });
 }
 
 /// Desktop's "Do you really want to leave?".

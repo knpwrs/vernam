@@ -240,7 +240,9 @@ enum Who {
     Me,
     Contact { sid: String, name: String, e164: Option<String>, blocked: bool },
     /// `ended`: an admin ended it for everyone (`GroupSnapshot.terminated`).
-    Group { key: Vec<u8>, title: String, members: Vec<String>, blocked: bool, ended: bool },
+    /// `deleted`: its messages were deleted with that, or when we were
+    /// removed (`Group.deletedTombstone`, Desktop commit f53f1eb3).
+    Group { key: Vec<u8>, title: String, members: Vec<String>, blocked: bool, ended: bool, deleted: bool },
     Other,
 }
 
@@ -311,7 +313,7 @@ fn who(recipient: &proto::Recipient) -> Who {
                 snapshot.map(|s| s.members.iter().filter_map(|m| uuid_sid(&m.userId)).collect()).unwrap_or_default();
             members.sort();
             let ended = snapshot.is_some_and(|s| s.terminated);
-            Who::Group { key: group.masterKey.clone(), title, members, blocked: group.blocked, ended }
+            Who::Group { key: group.masterKey.clone(), title, members, blocked: group.blocked, ended, deleted: group.deletedTombstone }
         }
         // The phone's release notes chat is Desktop's Signal chat.
         Some(Destination::ReleaseNotes(_)) => Who::Contact {
@@ -501,9 +503,9 @@ fn group_update_notice(update: &proto::group_change_chat_update::Update, me: &st
         ),
         U::GroupMemberLeftUpdate(u) => {
             let member = required(&u.aci)?;
-            group(member.clone(), GroupNotice::Removed { member })
+            group(member.clone(), GroupNotice::Removed { member, delete_data: false })
         }
-        U::GroupMemberRemovedUpdate(u) => group(person(&u.removerAci)?, GroupNotice::Removed { member: required(&u.removedAci)? }),
+        U::GroupMemberRemovedUpdate(u) => group(person(&u.removerAci)?, GroupNotice::Removed { member: required(&u.removedAci)?, delete_data: u.deleteData }),
         U::SelfInvitedToGroupUpdate(u) => group(person(&u.inviterAci)?, GroupNotice::Invited { member: None }),
         U::SelfInvitedOtherUserToGroupUpdate(u) => group(None, GroupNotice::Invited { member: required(&u.inviteeServiceId)? }),
         U::GroupUnknownInviteeUpdate(u) => group(person(&u.inviterAci)?, GroupNotice::InvitedMany { count: u.inviteeCount }),
@@ -573,7 +575,7 @@ fn group_update_notice(update: &proto::group_change_chat_update::Update, me: &st
             group(member.clone(), GroupNotice::JoinedByLink { member })
         }
         U::GroupExpirationTimerUpdate(u) => Some(Notice::Timer { by: person(&u.updaterAci)?, seconds: (u.expiresInMs / 1000) as u32 }),
-        U::GroupTerminateChangeUpdate(u) => group(person(&u.updaterAci)?, GroupNotice::Ended),
+        U::GroupTerminateChangeUpdate(u) => group(person(&u.updaterAci)?, GroupNotice::Ended { delete_data: u.deleteData }),
         _ => None,
     }
 }
@@ -583,6 +585,9 @@ fn group_update_notice(update: &proto::group_change_chat_update::Update, me: &st
 pub(crate) async fn import(db: &AppDb, plain: &[u8], me: &str, mut progress: impl FnMut(u64)) -> anyhow::Result<Imported> {
     let mut people: HashMap<u64, Who> = HashMap::new();
     let mut chats: HashMap<u64, ConversationId> = HashMap::new();
+    // Groups with messages in the backup, which an admin can have deleted
+    // since it was made, before this or meanwhile.
+    let mut groups: std::collections::HashSet<u64> = Default::default();
     let mut pinned: Vec<(u32, ConversationId)> = Vec::new();
     let mut states: Vec<ChatState> = Vec::new();
     // Whom we share our profile with, and groups' story send modes.
@@ -642,7 +647,7 @@ pub(crate) async fn import(db: &AppDb, plain: &[u8], me: &str, mut progress: imp
                         },
                         *blocked,
                     ),
-                    Who::Group { key, title, members, blocked, ended } => (
+                    Who::Group { key, title, members, blocked, ended, deleted } => (
                         ConversationId::group(key),
                         ConversationUpdate {
                             kind: Some(ConversationKind::Group),
@@ -650,13 +655,35 @@ pub(crate) async fn import(db: &AppDb, plain: &[u8], me: &str, mut progress: imp
                             members: Some(members.clone()),
                             // Never un-ends one ended while importing.
                             ended: ended.then_some(true),
+                            group_state: deleted.then(|| signal_store::GroupState { data_deleted: true, ..Default::default() }),
                             ..Default::default()
                         },
                         *blocked,
                     ),
                     Who::Other => continue,
                 };
+                // Deleted when the backup was made, but we've been added back
+                // or invited since, or asked to join.
+                let back = |c: signal_store::Conversation| match c.group_state.membership {
+                    signal_store::Membership::Member => !c.left && c.members.iter().any(|m| m == me),
+                    signal_store::Membership::Invited { .. } => !c.left,
+                    signal_store::Membership::Requesting { .. } => true,
+                };
+                if matches!(person, Who::Group { deleted: true, ended: false, .. }) && db.conversation(&id).await?.is_some_and(back)
+                {
+                    continue;
+                }
+                if matches!(person, Who::Group { deleted: false, .. }) {
+                    if db.is_data_deleted(&id).await? {
+                        continue;
+                    }
+                    groups.insert(chat.id);
+                }
                 db.upsert_conversation(&id, update).await?;
+                // Its messages were deleted as we were removed from it.
+                if matches!(people.get(&chat.recipientId), Some(Who::Group { deleted: true, ended: false, .. })) {
+                    db.set_left(&id, true).await?;
+                }
                 let muted_until = chat.muteUntilMs.map_or(0, |m| i64::try_from(m).unwrap_or(i64::MAX));
                 // Applied after the messages: importing one would unarchive.
                 states.push(ChatState { id: id.clone(), archived: chat.archived, muted_until, marked_unread: chat.markedUnread, blocked });
@@ -744,6 +771,9 @@ pub(crate) async fn import(db: &AppDb, plain: &[u8], me: &str, mut progress: imp
                 }
             }
             Some(proto::frame::Item::ChatItem(item)) => {
+                if groups.contains(&item.chatId) && db.is_data_deleted(&chats[&item.chatId]).await? {
+                    continue;
+                }
                 imported.messages +=
                     usize::from(import_item(db, &item, &people, &chats, me, now, &mut imported).await?);
             }
@@ -1193,7 +1223,10 @@ async fn import_item(
         edits.sort_unstable();
         message.sent_at = edits.remove(0);
     }
-    let id = db.insert_message(&message).await?;
+    let id = match db.insert_message(&message).await {
+        Err(signal_store::Error::GroupDeleted) => return Ok(false),
+        id => id?,
+    };
     // Who ours went to and how far it got with each (Note to Self has none).
     if let Some(DirectionalDetails::Outgoing(details)) = &item.directionalDetails {
         let states = send_states(&details.sendStatus, people);
@@ -1517,6 +1550,11 @@ mod tests {
 
     /// A small backup: you, Alice, a group; a chat with each; messages.
     fn sample_backup() -> Vec<u8> {
+        sample_backup_of(false)
+    }
+
+    /// `deleted`: its group is one we were removed from with its messages.
+    fn sample_backup_of(deleted: bool) -> Vec<u8> {
         use proto::chat_item::{DirectionalDetails, IncomingMessageDetails, Item, OutgoingMessageDetails};
         let alice = [0xa1; 16];
         let mut out = Vec::new();
@@ -1561,6 +1599,7 @@ mod tests {
         push(recipient(2, Destination::Contact(contact)));
         let mut group = proto::Group::new();
         group.masterKey = vec![9; 32];
+        group.deletedTombstone = deleted;
         group.storySendMode = proto::group::StorySendMode::ENABLED.into();
         let mut snapshot = proto::group::GroupSnapshot::new();
         let mut title = proto::group::GroupAttributeBlob::new();
@@ -1570,7 +1609,7 @@ mod tests {
         member.userId = alice.to_vec();
         snapshot.members.push(member);
         // An admin ended it.
-        snapshot.terminated = true;
+        snapshot.terminated = !deleted;
         group.snapshot = Some(snapshot).into();
         push(recipient(3, Destination::Group(group)));
         push(recipient(4, Destination::ReleaseNotes(Default::default())));
@@ -1774,6 +1813,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_group_deleted_since_the_backup_stays_deleted() {
+        let db = AppDb::open_in_memory().await.unwrap();
+        let me = ACI.service_id_string();
+        let plain = sample_backup();
+        import(&db, &plain, &me, |_| {}).await.unwrap();
+        let group = ConversationId::group(&[9; 32]);
+        assert!(!db.messages(&group, None, 50).await.unwrap().is_empty());
+        db.set_left(&group, true).await.unwrap();
+        db.delete_group_data(&group).await.unwrap();
+        import(&db, &plain, &me, |_| {}).await.unwrap();
+        assert!(db.messages(&group, None, 50).await.unwrap().is_empty());
+        let chat = db.conversation(&group).await.unwrap().unwrap();
+        assert!(chat.data_deleted() && chat.members.is_empty());
+        // Or before any of it was imported.
+        let db = AppDb::open_in_memory().await.unwrap();
+        let update = ConversationUpdate { kind: Some(ConversationKind::Group), ..Default::default() };
+        db.upsert_conversation(&group, update).await.unwrap();
+        db.set_left(&group, true).await.unwrap();
+        db.delete_group_data(&group).await.unwrap();
+        import(&db, &plain, &me, |_| {}).await.unwrap();
+        assert!(db.messages(&group, None, 50).await.unwrap().is_empty());
+        assert!(db.conversation(&group).await.unwrap().unwrap().data_deleted());
+    }
+
+    #[tokio::test]
+    async fn a_group_we_were_added_back_to_since_the_backup_stays() {
+        let me = ACI.service_id_string();
+        let plain = sample_backup_of(true);
+        let group = ConversationId::group(&[9; 32]);
+        let db = AppDb::open_in_memory().await.unwrap();
+        import(&db, &plain, &me, |_| {}).await.unwrap();
+        assert!(db.conversation(&group).await.unwrap().unwrap().data_deleted());
+        let db = AppDb::open_in_memory().await.unwrap();
+        let update = ConversationUpdate { kind: Some(ConversationKind::Group), members: Some(vec![me.clone()]), ..Default::default() };
+        db.upsert_conversation(&group, update).await.unwrap();
+        import(&db, &plain, &me, |_| {}).await.unwrap();
+        let chat = db.conversation(&group).await.unwrap().unwrap();
+        assert!(!chat.left && !chat.data_deleted() && chat.members == [me], "{chat:?}");
+        // Nor is an invitation that came since lost.
+        let db = AppDb::open_in_memory().await.unwrap();
+        let invited = signal_store::GroupState { membership: signal_store::Membership::Invited { by: None }, ..Default::default() };
+        let update = ConversationUpdate { kind: Some(ConversationKind::Group), group_state: Some(invited), ..Default::default() };
+        db.upsert_conversation(&group, update).await.unwrap();
+        import(&db, &plain, &chat.members[0], |_| {}).await.unwrap();
+        let chat = db.conversation(&group).await.unwrap().unwrap();
+        assert!(chat.invited() && !chat.left && !chat.data_deleted());
+    }
+
+    #[tokio::test]
     async fn imports_chats_and_messages() {
         let db = AppDb::open_in_memory().await.unwrap();
         let me = ACI.service_id_string();
@@ -1917,7 +2005,7 @@ mod tests {
     fn private_reply_descriptors_read_as_desktops_import_reads_them() {
         let mut people = HashMap::new();
         people.insert(2, Who::Contact { sid: "alice".into(), name: "Alice".into(), e164: None, blocked: false });
-        people.insert(3, Who::Group { key: vec![9; 32], title: "Hikers".into(), members: Vec::new(), blocked: false, ended: false });
+        people.insert(3, Who::Group { key: vec![9; 32], title: "Hikers".into(), members: Vec::new(), blocked: false, ended: false, deleted: false });
         let quote = |field: u32, value: u64| {
             let mut quote = proto::Quote::new();
             quote.special_fields.mut_unknown_fields().add_varint(field, value);
@@ -2014,20 +2102,27 @@ mod tests {
         let anonymous = proto::GroupAvatarUpdate::new();
         let mut ended = proto::GroupTerminateChangeUpdate::new();
         ended.updaterAci = Some(vec![0x11; 16]);
+        ended.deleteData = true;
+        let mut removed = proto::GroupMemberRemovedUpdate::new();
+        removed.removerAci = Some(vec![0xa1; 16]);
+        removed.removedAci = vec![0xb0; 16];
+        removed.deleteData = true;
         change.updates = vec![
             detail(U::GroupNameUpdate(name)),
             detail(U::GroupMemberLeftUpdate(left)),
             detail(U::GroupInvitationAcceptedUpdate(accepted)),
             detail(U::GroupAvatarUpdate(anonymous)),
             detail(U::GroupTerminateChangeUpdate(ended)),
+            detail(U::GroupMemberRemovedUpdate(removed)),
         ];
         assert_eq!(
             notices(&wrap(Update::GroupChange(change)), None, &group),
             [
                 Notice::Group { by: Some(alice.clone()), change: GroupNotice::Title { title: "Hikers".into() } },
-                Notice::Group { by: Some(bob.clone()), change: GroupNotice::Removed { member: Some(bob.clone()) } },
+                Notice::Group { by: Some(bob.clone()), change: GroupNotice::Removed { member: Some(bob.clone()), delete_data: false } },
                 Notice::Group { by: Some(bob.clone()), change: GroupNotice::AcceptedInvite { member: Some(bob.clone()), inviter: Inviter::Us } },
-                Notice::Group { by: None, change: GroupNotice::Ended },
+                Notice::Group { by: None, change: GroupNotice::Ended { delete_data: true } },
+                Notice::Group { by: Some(alice.clone()), change: GroupNotice::Removed { member: Some(bob.clone()), delete_data: true } },
             ]
         );
     }
@@ -2067,7 +2162,7 @@ mod tests {
         let people = HashMap::from([
             (1u64, Who::Me),
             (2, Who::Contact { sid: "a".into(), name: "A".into(), e164: None, blocked: false }),
-            (3, Who::Group { key: vec![7; 32], title: String::new(), members: Vec::new(), blocked: false, ended: false }),
+            (3, Who::Group { key: vec![7; 32], title: String::new(), members: Vec::new(), blocked: false, ended: false, deleted: false }),
         ]);
         let folder = proto::ChatFolder {
             id: vec![0x11; 16],

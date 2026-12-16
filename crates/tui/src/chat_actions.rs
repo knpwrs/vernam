@@ -252,7 +252,7 @@ impl App {
     fn delete_chat(&mut self) -> bool {
         let Some(chat) = self.chat_for_action() else { return true };
         let request = actions::request_actions(&chat).delete;
-        let asked = if request { actions::request_delete(&chat) } else { actions::delete_chat(chat.kind == ConversationKind::Group) };
+        let asked = if request { actions::request_delete(&chat) } else { actions::delete_chat(&chat) };
         let then = format!("Enter again to {}", asked.ok.to_lowercase());
         if !self.confirmed("deletechat", &asked, &then) {
             return false;

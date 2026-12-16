@@ -64,23 +64,42 @@ pub fn added_by_name(state: &AppState, chat: &Conversation, names: &HashMap<Stri
 }
 
 /// What a button does.
-type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One button of a confirmation.
-struct Choice {
-    id: &'static str,
-    label: String,
-    danger: bool,
-    run: Run,
+pub(crate) struct Choice {
+    pub id: &'static str,
+    pub label: String,
+    pub danger: bool,
+    pub run: Run,
 }
 
 /// A dialog with Desktop's Cancel and its actions, each closing it.
-fn confirm(window: &mut Window, cx: &mut App, title: Option<String>, body: Rc<dyn Fn() -> AnyElement>, choices: Vec<Choice>) {
+pub(crate) fn confirm(window: &mut Window, cx: &mut App, title: Option<String>, body: Rc<dyn Fn() -> AnyElement>, choices: Vec<Choice>) {
+    confirm_or(window, cx, title, Rc::new(move |_| body()), choices, None)
+}
+
+/// [`confirm`] with a body that reads the app, and `cancel` run by its
+/// Cancel button.
+pub(crate) fn confirm_or(
+    window: &mut Window,
+    cx: &mut App,
+    title: Option<String>,
+    body: Rc<dyn Fn(&App) -> AnyElement>,
+    choices: Vec<Choice>,
+    cancel: Option<Run>,
+) {
     let choices = Rc::new(choices);
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let cancel = cancel.clone();
         let mut footer = DialogFooter::new()
             .child(div().debug_selector(|| "mr-cancel".into()).child(Button::new("mr-cancel").label("Cancel").outline().on_click(
-                |_, window, cx| window.close_all_dialogs(cx),
+                move |_, window, cx| {
+                    window.close_all_dialogs(cx);
+                    if let Some(cancel) = &cancel {
+                        cancel(window, cx);
+                    }
+                },
             )));
         for choice in choices.iter() {
             let run = choice.run.clone();
@@ -96,11 +115,22 @@ fn confirm(window: &mut Window, cx: &mut App, title: Option<String>, body: Rc<dy
             Some(title) => dialog.title(title.clone()),
             None => dialog,
         };
-        dialog.w(px(440.)).child(div().text_sm().child(body())).footer(footer)
+        dialog.w(px(440.)).child(div().text_sm().child(body(cx))).footer(footer)
     });
 }
 
-fn text_body(text: impl Into<SharedString>) -> Rc<dyn Fn() -> AnyElement> {
+/// Desktop's `AxoAlertDialog`: something to know, with "OK".
+pub(crate) fn notify(window: &mut Window, cx: &mut App, text: &'static str) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        let ok = Button::new("notify-ok").label("OK").primary().on_click(|_, window, cx| window.close_all_dialogs(cx));
+        dialog
+            .w(px(440.))
+            .child(div().text_sm().child(text))
+            .footer(DialogFooter::new().child(div().debug_selector(|| "notify-ok".into()).child(ok)))
+    });
+}
+
+pub(crate) fn text_body(text: impl Into<SharedString>) -> Rc<dyn Fn() -> AnyElement> {
     let text: SharedString = text.into();
     Rc::new(move || div().child(text.clone()).into_any_element())
 }
@@ -472,7 +502,7 @@ pub fn has_unacknowledged(previous: &BTreeMap<String, Vec<String>>, current: &BT
 /// Settings key: the collisions we closed a group's warning on (Desktop's
 /// `acknowledgedGroupNameCollisions`), JSON title to ACIs.
 pub fn acknowledged_key(chat: &ConversationId) -> String {
-    format!("name_collisions.{}", chat.0)
+    format!("{}{}", signal_store::NAME_COLLISIONS, chat.0)
 }
 
 /// A collision warning under the header (Desktop's `TimelineWarning`): the
@@ -743,12 +773,7 @@ pub fn open_group_review(
                         .danger()
                         .on_click(move |_, window, cx| {
                             window.close_all_dialogs(cx);
-                            let (state, group, aci) = (state.clone(), group.clone(), aci.clone());
-                            let remove: Run = Rc::new(move |_, cx| {
-                                state.read(cx).send(Command::RemoveFromGroup { conversation: group.clone(), service_id: aci.clone() })
-                            });
-                            let choice = Choice { id: "review-confirm-remove", label: "Remove".into(), danger: true, run: remove };
-                            confirm(window, cx, None, text_body(format!("Remove \"{name}\" from the group?")), vec![choice]);
+                            crate::views::super_remove::confirm_remove(state.clone(), group.clone(), aci.clone(), &name, window, cx);
                         })
                         .into_any_element(),
                 )

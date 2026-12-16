@@ -151,6 +151,7 @@ async fn groups_keep_their_administration_state() {
         requests: vec![GroupRequest { aci: "r".into(), at: 5 }],
         banned: vec!["b".into()],
         membership: Membership::Requesting { password: "cGFzcw==".into() },
+        data_deleted: true,
     };
     db.upsert_conversation(&group, ConversationUpdate { group_state: Some(state.clone()), ..Default::default() }).await.unwrap();
     assert_eq!(db.conversation(&group).await.unwrap().unwrap().group_state, state);
@@ -159,7 +160,128 @@ async fn groups_keep_their_administration_state() {
     assert_eq!(db.conversation(&group).await.unwrap().unwrap().group_state, state);
     // State from before a field existed still reads.
     let old: GroupState = serde_json::from_str(r#"{"announcements_only":true}"#).unwrap();
-    assert!(old.announcements_only && old.membership == Membership::Member && old.link.is_none());
+    assert!(old.announcements_only && old.membership == Membership::Member && old.link.is_none() && !old.data_deleted);
+    // So do notices from before `delete_data`.
+    let ended: GroupNotice = serde_json::from_str(r#"{"kind":"ended"}"#).unwrap();
+    assert_eq!(ended, GroupNotice::Ended { delete_data: false });
+    let removed: GroupNotice = serde_json::from_str(r#"{"kind":"removed","member":null}"#).unwrap();
+    assert_eq!(removed, GroupNotice::Removed { member: None, delete_data: false });
+}
+
+/// An attachment saved at `path`.
+fn saved_file(path: &str) -> AttachmentMeta {
+    AttachmentMeta {
+        content_type: "image/png".into(),
+        file_name: None,
+        size: 1,
+        width: None,
+        height: None,
+        local_path: Some(path.into()),
+        sticker: false,
+        gif: false,
+        voice: false,
+        remote: None,
+        thumbnail_path: None,
+        sticker_pack: None,
+        transcode: false,
+    }
+}
+
+#[tokio::test]
+async fn a_groups_data_is_deleted_but_not_its_name() {
+    let db = test_db().await;
+    let (group, other) = (conv("g:0c"), conv("g:0d"));
+    for id in [&group, &other] {
+        let update = ConversationUpdate {
+            title: Some("Hikers".into()),
+            members: Some(vec!["me".into(), "bob".into()]),
+            admins: Some(vec!["bob".into()]),
+            description: Some("Trails".into()),
+            added_by: Some("bob".into()),
+            expire_timer: Some(60),
+            ended: Some(true),
+            ..Default::default()
+        };
+        db.upsert_conversation(id, update).await.unwrap();
+    }
+    let mut photo = incoming("g:0c", "bob", 10, "look");
+    photo.attachments = vec![AttachmentMeta { thumbnail_path: Some("/f/thumb".into()), ..saved_file("/f/photo") }];
+    db.insert_message(&photo).await.unwrap();
+    let mut shared = incoming("g:0c", "bob", 11, "this too");
+    shared.attachments = vec![saved_file("/f/shared")];
+    db.insert_message(&shared).await.unwrap();
+    db.insert_message(&outgoing("g:0c", 12, "nice")).await.unwrap();
+    // A forward of it elsewhere uses the same file.
+    let mut forwarded = outgoing("g:0d", 13, "");
+    forwarded.attachments = vec![saved_file("/f/shared")];
+    db.insert_message(&forwarded).await.unwrap();
+    let now = 1_700_000_000_000;
+    let story = |group: &ConversationId, sent_at| NewStory {
+        author: Some("bob".into()),
+        author_name: Some("Bob".into()),
+        sent_at,
+        received_at: sent_at,
+        group: Some(group.clone()),
+        content: StoryContent::Media { attachment: saved_file(&format!("/f/story-{sent_at}")), caption: String::new(), styles: Vec::new() },
+        pointer: None,
+        allows_replies: true,
+        read: false,
+        recipients: Vec::new(),
+    };
+    db.insert_story(&story(&group, now), now).await.unwrap().unwrap();
+    db.insert_story(&story(&other, now + 1), now).await.unwrap().unwrap();
+    db.set_draft(&group, Some("half a thought")).await.unwrap();
+    let names = format!("{NAME_COLLISIONS}{}", group.0);
+    db.set_setting(&names, r#"{"Alex":["a","b"]}"#).await.unwrap();
+    assert!(db.conversation(&group).await.unwrap().unwrap().accepted);
+
+    assert!(db.groups_with_deleted_data().await.unwrap().is_empty());
+    // Cut short at each step, it's known at the next start.
+    let at = db.conversation(&group).await.unwrap().unwrap().last_message_at;
+    db.begin_group_deletion(&group, GroupGone::Left, Vec::new()).await.unwrap();
+    assert_eq!(db.group_deletions().await.unwrap()[0].1.because, Some(GroupGone::Left));
+    // Added back before it was finished: what's there now stays.
+    db.set_left(&group, false).await.unwrap();
+    assert!(db.group_deletions().await.unwrap().is_empty());
+    // A file an earlier deletion left doesn't hide the next one.
+    db.finish_group_deletion(&group, &["/f/old".into()]).await.unwrap();
+    let notices = vec![(now, Notice::Group { by: None, change: GroupNotice::Ended { delete_data: true } })];
+    db.begin_group_deletion(&group, GroupGone::Ended, notices.clone()).await.unwrap();
+    let left_to_do = GroupDeletion { because: Some(GroupGone::Ended), notices: notices.clone(), files: ["/f/old".to_owned()].into() };
+    assert_eq!(db.group_deletions().await.unwrap(), [(group.clone(), left_to_do)]);
+    assert!(!db.is_data_deleted(&group).await.unwrap());
+    db.delete_group_data(&group).await.unwrap();
+    db.set_left(&group, false).await.unwrap();
+    let [(_, left_to_do)] = &db.group_deletions().await.unwrap()[..] else { panic!() };
+    assert!(left_to_do.because.is_none() && left_to_do.notices == notices && left_to_do.files.len() > 1, "its notices and files remain");
+    assert_eq!(db.setting(&names).await.unwrap(), None, "its members' names go too");
+    db.set_draft(&group, Some("saved late")).await.unwrap();
+    let late = db.insert_message(&incoming(&group.0, "a", now + 9, "late")).await;
+    assert!(matches!(late, Err(Error::GroupDeleted)));
+    let call = group_call(7, Some("e7"), Some("bob"), now);
+    assert_eq!(db.apply_group_call_event(&group, &call, CallHistoryEvent::Started, false, true, true).await.unwrap(), None);
+    assert!(db.is_data_deleted(&group).await.unwrap() && !db.is_data_deleted(&other).await.unwrap());
+    let mut files = db.deleted_group_files(&group).await.unwrap();
+    // One that couldn't be deleted is tried again.
+    db.finish_group_deletion(&group, &["/f/photo".into()]).await.unwrap();
+    assert_eq!(db.deleted_group_files(&group).await.unwrap(), ["/f/photo"]);
+    db.finish_group_deletion(&group, &[]).await.unwrap();
+    assert!(db.group_deletions().await.unwrap().is_empty());
+    assert_eq!(db.groups_with_deleted_data().await.unwrap(), [group.clone()]);
+    files.sort();
+    assert_eq!(files, ["/f/old", "/f/photo", "/f/story-1700000000000", "/f/thumb"], "not the file still used elsewhere");
+    assert!(db.messages(&group, None, 10).await.unwrap().is_empty());
+    let chat = db.conversation(&group).await.unwrap().unwrap();
+    assert_eq!((chat.title.as_str(), chat.unread_count, chat.expire_timer), ("Hikers", 0, 0));
+    assert!(chat.members.is_empty() && chat.admins.is_empty() && chat.description.is_none() && chat.added_by.is_none());
+    assert!(chat.draft.is_none() && chat.last_message_preview.is_none());
+    assert_eq!(chat.last_message_at, at, "it keeps its place in the list");
+    assert!(chat.data_deleted());
+    assert!(chat.accepted, "it isn't a message request now");
+    // Other chats keep theirs.
+    assert_eq!(db.messages(&other, None, 10).await.unwrap().len(), 1);
+    assert_eq!(db.stories(now).await.unwrap().len(), 1);
+    assert!(!db.conversation(&other).await.unwrap().unwrap().data_deleted());
 }
 
 #[tokio::test]

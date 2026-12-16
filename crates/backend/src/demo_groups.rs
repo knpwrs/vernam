@@ -76,7 +76,7 @@ pub(crate) async fn handle(db: &AppDb, data_dir: &Path, command: &Command, emit:
         let _ = db.upsert_conversation(&conversation, update).await;
     };
     match command.clone() {
-        Command::RemoveFromGroup { conversation, service_id } => {
+        Command::RemoveFromGroup { conversation, service_id, delete_data } => {
             let Some(group) = chat(conversation.clone()).await else { return true };
             let mut state = group.group_state.clone();
             if let Some(ix) = state.requests.iter().position(|r| r.aci == service_id) {
@@ -95,7 +95,7 @@ pub(crate) async fn handle(db: &AppDb, data_dir: &Path, command: &Command, emit:
                 let admins = group.admins.iter().filter(|m| **m != service_id).cloned().collect();
                 let update = ConversationUpdate { members: Some(members), admins: Some(admins), group_state: Some(state), ..Default::default() };
                 save(conversation.clone(), update).await;
-                notice(conversation, GroupNotice::Removed { member: Some(service_id) }).await;
+                notice(conversation, GroupNotice::Removed { member: Some(service_id), delete_data }).await;
             }
         }
         Command::SetGroupAdmin { conversation, member, admin } => {

@@ -362,6 +362,8 @@ impl AppDb {
                 }
                 Some((found.id, found.sent_at))
             }
+            // A call of a group whose messages were deleted ended after them.
+            None if crate::group_delete::is_data_deleted(&mut *tx, conversation).await? => return Ok(None),
             None => {
                 let expires_in = timer(&mut tx, conversation).await?;
                 let start = expire_start(expires_in, unseen, active, None);

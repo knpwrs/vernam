@@ -91,7 +91,11 @@ fn preview(saved: &SavedMessage, author: Option<&str>, chat: Option<&str>, state
     let message = &saved.message;
     let name = |sid: &str| state.conversation(&ConversationId::direct(sid)).map(|c| c.title.clone()).unwrap_or_else(|| "Unknown".into());
     match (&message.notice, &message.poll, &message.content) {
-        (Some(notice), _, _) => crate::views::notices::notice_text(notice, name),
+        (Some(notice), _, _) => {
+            let me = state.account.as_ref().map_or("", |a| a.aci.as_str());
+            let admin = state.conversation(&message.conversation_id).is_some_and(|c| signal_backend::group_actions::we_are_admin(c, me));
+            signal_backend::notice_text::chat_notice_text(notice, admin, name)
+        }
         _ if message.deleted || message.view_once.is_some() => crate::views::conversation::message_preview(message),
         (None, Some(poll), _) => signal_store::poll_preview(&poll.question),
         (None, None, Some(content)) => {

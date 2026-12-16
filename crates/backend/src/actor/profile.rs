@@ -43,9 +43,7 @@ impl Actor {
     /// Saves what a profile fetch said: name, about, badges and the badges'
     /// descriptions.
     pub(super) async fn save_remote_profile(&self, sid: &str, remote: &profiles::RemoteProfile) {
-        if sid != self.self_aci() {
-            self.save_reply_privately(sid, remote.reply_privately).await;
-        }
+        self.save_capabilities(sid, remote.capabilities).await;
         if let Err(error) = self.db.save_badges(&remote.badges).await {
             warn!(%error, "failed to save badges");
         }
@@ -74,15 +72,21 @@ impl Actor {
         }
     }
 
-    /// Keeps their profile's `replyPrivately` capability
-    /// ([`crate::SETTING_REPLY_PRIVATELY`]).
-    async fn save_reply_privately(&self, sid: &str, capable: bool) {
-        let key = format!("{}{sid}", crate::SETTING_REPLY_PRIVATELY);
-        let value = if capable { "1" } else { "0" };
-        if self.db.setting(&key).await.ok().flatten().as_deref() != Some(value)
-            && let Err(error) = self.db.set_setting(&key, value).await
-        {
-            warn!(%error, "failed to save a profile's capabilities");
+    /// Keeps their profile's capabilities ([`crate::SETTING_REPLY_PRIVATELY`],
+    /// [`crate::SETTING_REMOVE_AND_DELETE`]). Ours too: ending a group for
+    /// everyone asks whether all our own devices can delete its messages.
+    async fn save_capabilities(&self, sid: &str, capabilities: profiles::Capabilities) {
+        for (prefix, capable) in [
+            (crate::SETTING_REPLY_PRIVATELY, capabilities.reply_privately),
+            (crate::SETTING_REMOVE_AND_DELETE, capabilities.remove_and_delete),
+        ] {
+            let key = format!("{prefix}{sid}");
+            let value = if capable { "1" } else { "0" };
+            if self.db.setting(&key).await.ok().flatten().as_deref() != Some(value)
+                && let Err(error) = self.db.set_setting(&key, value).await
+            {
+                warn!(%error, "failed to save a profile's capabilities");
+            }
         }
     }
 
@@ -115,8 +119,8 @@ impl Actor {
         let Some(key) = key else {
             // Without their key only the capabilities can be read, which a
             // private reply needs (Desktop commit 0a01c0b).
-            match profiles::fetch_reply_privately(&manager, aci).await {
-                Ok(capable) => self.save_reply_privately(&sid, capable).await,
+            match profiles::fetch_capabilities(&manager, aci).await {
+                Ok(capabilities) => self.save_capabilities(&sid, capabilities).await,
                 Err(error) => debug!(error = %format!("{error:#}"), "unversioned profile fetch failed"),
             }
             return;

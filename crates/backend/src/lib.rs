@@ -78,6 +78,10 @@ pub const SETTING_READ_RECEIPTS: &str = "read_receipts";
 /// capability and "0" when it didn't (Desktop keeps a profile's
 /// capabilities on the conversation, `profiles.preload`, commit 0a01c0b).
 pub const SETTING_REPLY_PRIVATELY: &str = "capability.reply_privately.";
+/// The same for the `adminRemoveAndDelete` capability (commit f53f1eb3):
+/// their devices delete a group's messages when an admin removes them and
+/// asks for that.
+pub const SETTING_REMOVE_AND_DELETE: &str = "capability.admin_remove_and_delete.";
 /// Settings key: `"true"` when typing indicators are on: sent, and others'
 /// shown.
 pub const SETTING_TYPING_INDICATORS: &str = "typing_indicators";
@@ -563,7 +567,9 @@ pub enum Command {
     /// a member (banned from rejoining by the link), an invitation, or a
     /// request to join (turned down). `service_id` is an ACI, or a PNI for
     /// an invitation.
-    RemoveFromGroup { conversation: ConversationId, service_id: String },
+    /// `delete_data`: a removed member's devices delete the group's messages
+    /// (`groupSuperRemove.send`).
+    RemoveFromGroup { conversation: ConversationId, service_id: String, delete_data: bool },
     /// Makes a member an admin, or not (Desktop's `toggleAdmin`).
     SetGroupAdmin { conversation: ConversationId, member: String, admin: bool },
     /// Who may edit details, add people or send messages.
@@ -592,8 +598,9 @@ pub enum Command {
     /// don't have (Desktop's "Add members").
     AddGroupMembers { conversation: ConversationId, members: Vec<String> },
     /// Ends a group for everyone (an admin's "End group"), behind the remote
-    /// config's `groupTerminate.send`.
-    EndGroup { conversation: ConversationId },
+    /// config's `groupTerminate.send`. `delete_data`: every member's devices
+    /// delete its messages too (`groupSuperRemove.send`).
+    EndGroup { conversation: ConversationId, delete_data: bool },
     /// Sets (or with an empty `text`, clears) our label in a group.
     SetMemberLabel { conversation: ConversationId, emoji: Option<String>, text: String },
     /// Computes a 1:1 chat's safety number; answered with `Event::SafetyNumber`.
@@ -1262,6 +1269,9 @@ pub enum Event {
     /// Another device read these people's reactions to our message: their
     /// notifications go (Desktop's `maybeItIsAReactionReadSync`).
     ReactionsRead { conversation: ConversationId, message_id: i64, authors: Vec<String> },
+    /// An admin removed us from a group, or ended it, for Desktop's
+    /// notification of that. `message_id` is the notice saying so.
+    GroupGone { conversation: ConversationId, message_id: i64 },
     /// Someone voted in our poll (`ended`: they ended theirs), for
     /// Desktop's notifications. `message_id` is the poll; `sender` their name.
     PollActivity { conversation: ConversationId, message_id: i64, sender: String, ended: bool },

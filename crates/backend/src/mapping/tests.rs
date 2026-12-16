@@ -609,7 +609,7 @@ fn group_changes_become_notices() {
         vec![
             Notice::Group { by: by.clone(), change: GroupNotice::Title { title: "Hikers".into() } },
             Notice::Timer { by: by.clone(), seconds: 3600 },
-            Notice::Group { by, change: GroupNotice::Removed { member: None } },
+            Notice::Group { by, change: GroupNotice::Removed { member: None, delete_data: false } },
         ]
     );
     assert_eq!(summary.timer, Some(3600));
@@ -627,7 +627,77 @@ fn ending_a_group_is_noticed() {
     let summary = summarize_group_change(&changes, ME, None, &Default::default());
     assert!(summary.ended);
     assert!(!summary.left, "ending it doesn't take us out");
-    assert_eq!(summary.notices, vec![Notice::Group { by: Some(ALICE.into()), change: GroupNotice::Ended }]);
+    assert_eq!(summary.notices, vec![Notice::Group { by: Some(ALICE.into()), change: GroupNotice::Ended { delete_data: false } }]);
+}
+
+#[test]
+fn a_groups_messages_are_deleted_only_when_its_admin_asked() {
+    use presage::libsignal_service::groups_v2::GroupChange;
+    use presage::proto::group_context_v2::DeleteData;
+    use signal_store::{GroupNotice, Notice};
+    let bytes = |sid: &str| presage::libsignal_service::prelude::Uuid::from(aci_of(sid)).as_bytes().to_vec();
+    let request = |sender: &str, members: &[&str], terminate| DeleteRequest {
+        data: DeleteData { member_acis: members.iter().map(|m| bytes(m)).collect(), terminate },
+        sender: sender.into(),
+        sending: false,
+    };
+    let run = |changes: Vec<GroupChange>, request: &DeleteRequest| {
+        let changes = change_by(ALICE, changes);
+        let mut summary = summarize_group_change(&changes, ME, None, &Default::default());
+        mark_delete_data(&mut summary, &changes, ME, request);
+        summary
+    };
+    let deletes = |summary: &GroupChangeSummary, known| deletes_group_data(summary, 4, known, true, false);
+
+    // We were removed, and it names us.
+    let ours = run(vec![GroupChange::DeleteMember(aci_of(ME))], &request(ALICE, &[ME], None));
+    assert_eq!(
+        ours.notices,
+        [Notice::Group { by: Some(ALICE.into()), change: GroupNotice::Removed { member: None, delete_data: true } }]
+    );
+    assert!(ours.delete_data && deletes(&ours, Some(3)) && deletes(&ours, Some(4)) && deletes(&ours, None));
+    // The same removal sent again after we were added back.
+    assert!(!deletes(&ours, Some(5)), "older than the group we know");
+    // We'd left already: what's here since stays.
+    assert!(!deletes_group_data(&ours, 4, Some(3), false, false));
+    // Passed on by someone other than the admin who removed us.
+    let passed_on = run(vec![GroupChange::DeleteMember(aci_of(ME))], &request(BOB, &[ME], None));
+    assert!(!passed_on.delete_data);
+    // Someone else's messages, not ours.
+    let theirs = run(vec![GroupChange::DeleteMember(aci_of(BOB))], &request(ALICE, &[BOB], None));
+    assert_eq!(
+        theirs.notices,
+        [Notice::Group { by: Some(ALICE.into()), change: GroupNotice::Removed { member: Some(BOB.into()), delete_data: true } }]
+    );
+    assert!(!theirs.delete_data);
+    // Named, but the change doesn't remove us.
+    let title = run(vec![GroupChange::Title("x".into())], &request(ALICE, &[ME], Some(true)));
+    assert!(!title.delete_data);
+    // Ended, with and without it.
+    let ended = run(vec![GroupChange::TerminateGroup], &request(ALICE, &[], Some(true)));
+    assert_eq!(ended.notices, [Notice::Group { by: Some(ALICE.into()), change: GroupNotice::Ended { delete_data: true } }]);
+    assert!(deletes(&ended, Some(4)));
+    assert!(!deletes_group_data(&ended, 4, Some(4), true, true), "already ended");
+    // Kept, so the notice doesn't say it went.
+    let mut kept = ended;
+    keeps_group_data(&mut kept);
+    assert!(!kept.delete_data && matches!(kept.notices[..], [Notice::Group { change: GroupNotice::Ended { delete_data: false }, .. }]), "{:?}", kept.notices);
+    assert!(!run(vec![GroupChange::TerminateGroup], &request(ALICE, &[ME], None)).delete_data);
+}
+
+#[test]
+fn being_added_back_clears_the_deletion() {
+    let gone = signal_store::GroupState { data_deleted: true, ..Default::default() };
+    for (membership, cleared) in [
+        (Some(MembershipChange::Joined), true),
+        (Some(MembershipChange::Invited { by: ALICE.into() }), true),
+        (Some(MembershipChange::Out), false),
+        (None, false),
+    ] {
+        let mut state = gone.clone();
+        apply_to_group_state(&GroupChangeSummary { membership: membership.clone(), ..Default::default() }, &mut state);
+        assert_eq!(state.data_deleted, !cleared, "{membership:?}");
+    }
 }
 
 /// A change by `editor` (an ACI string).
@@ -1438,6 +1508,14 @@ fn who_may_add_members_follows_member_access() {
     assert!(!can_add_group_members(&group(AccessRequired::Administrator), ME), "admins only");
     assert!(can_add_group_members(&group(AccessRequired::Administrator), ALICE), "an admin always may");
     assert!(!can_add_group_members(&group(AccessRequired::Member), BOB), "not in the group");
+
+    // Added back after an admin removed us and deleted its messages, which
+    // only presage's copy says: it was emptied, then fetched again.
+    let fetched = || group(AccessRequired::Member);
+    assert!(added_back(&fetched(), ME, 1));
+    assert!(!added_back(&emptied_group(fetched()), ME, 1), "a late message from before");
+    assert!(!added_back(&fetched(), ME, 2), "a copy from before we were removed");
+    assert!(!added_back(&fetched(), BOB, 1));
 }
 
 fn view_once_photo(ts: u64) -> DataMessage {

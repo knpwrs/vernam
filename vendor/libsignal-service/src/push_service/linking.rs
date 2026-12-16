@@ -36,6 +36,9 @@ pub struct LinkCapabilities {
     pub username_change_sync_message: bool,
     /// Can take a private reply to a group message (Desktop commit 0a01c0b).
     pub reply_privately: bool,
+    /// Deletes a group's messages when removed from it or when it ends, if
+    /// the admin asked for that (Desktop commit f53f1eb3).
+    pub admin_remove_and_delete: bool,
 }
 
 // https://github.com/signalapp/Signal-Desktop/blob/1e57db6aa4786dcddc944349e4894333ac2ffc9e/ts/textsecure/WebAPI.ts#L1287
@@ -46,6 +49,7 @@ impl Default for LinkCapabilities {
             spqr: true,
             username_change_sync_message: true,
             reply_privately: true,
+            admin_remove_and_delete: true,
         }
     }
 }

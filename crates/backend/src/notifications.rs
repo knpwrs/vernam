@@ -99,6 +99,33 @@ pub fn message_notification(
     Some(setting.text(&sender, group.then_some(chat.title.as_str()), &preview))
 }
 
+/// The notification for a group ending or an admin removing us
+/// (`Event::GroupGone`, Desktop commit 100b0cd7), `by` whoever did it:
+/// `None` with notifications off, or in a blocked or muted chat.
+pub fn group_gone_notification(chat: &Conversation, message: &Message, by: Option<String>, setting: NotificationSetting) -> Option<(String, String)> {
+    let notice = message.notice.as_ref()?;
+    if setting == NotificationSetting::Off || chat.blocked || chat.muted {
+        return None;
+    }
+    let by = by.unwrap_or_else(|| "Unknown".into());
+    let preview = crate::notice_text::notice_text(notice, |_| by.clone());
+    Some(setting.text(&by, Some(&chat.title), &preview))
+}
+
+/// What [`group_gone_notification`] needs, read from the database.
+pub async fn read_group_gone(
+    db: &signal_store::AppDb,
+    conversation: &signal_store::ConversationId,
+    message_id: i64,
+) -> Option<(Conversation, Message, Option<String>)> {
+    let (chat, message) = (db.conversation(conversation).await.ok()??, db.message(message_id).await.ok()??);
+    let by = match &message.notice {
+        Some(signal_store::Notice::Group { by: Some(by), .. }) => db.display_names(std::slice::from_ref(by)).await.ok()?.into_iter().next(),
+        _ => None,
+    };
+    Some((chat, message, by.map(|(_, name)| name)))
+}
+
 /// A notification's text for a message: its text, or what it holds.
 pub fn preview(message: &Message) -> String {
     // Desktop's "📊 Poll: …" (`getNotificationDataForMessage`).

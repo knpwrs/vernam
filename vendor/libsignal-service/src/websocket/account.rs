@@ -96,6 +96,10 @@ pub struct DeviceCapabilities {
     /// Can take a private reply to a group message (Desktop commit 0a01c0b).
     #[serde(default)]
     pub reply_privately: bool,
+    /// Deletes a group's messages when removed from it or when it ends, if
+    /// the admin asked for that (Desktop commit f53f1eb3).
+    #[serde(default)]
+    pub admin_remove_and_delete: bool,
 }
 
 impl Default for DeviceCapabilities {
@@ -108,6 +112,7 @@ impl Default for DeviceCapabilities {
             profiles_v2: false,
             username_change_sync_message: false,
             reply_privately: false,
+            admin_remove_and_delete: false,
         }
     }
 }

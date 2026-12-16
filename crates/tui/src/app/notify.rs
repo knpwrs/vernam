@@ -111,6 +111,9 @@ pub struct Unseen {
     /// Their chats: once all are read (here or on another device), they're
     /// forgotten, as the GUI takes read chats' notifications down.
     pub chats: Vec<ConversationId>,
+    /// One says a group is gone: its notice doesn't make the chat unread, so
+    /// these wait for a key, whatever is read.
+    pub group_gone: bool,
     /// When the newest came: only a chat list read after it can say they're
     /// read (one started before may not have the message yet).
     pub at: std::time::Instant,
@@ -177,9 +180,37 @@ impl App {
         // With notifications off, the bell follows their rules.
         let rules = if prefs.content == NotificationSetting::Off { NotificationSetting::NameAndMessage } else { prefs.content };
         let Some((title, body)) = notifications::message_notification(&chat, &message, mentions, rules, |s| prefs.flag(s)) else { return };
+        self.post(conversation, title, body, showing);
+    }
+
+    /// A group ended or an admin removed us (`Event::GroupGone`), under the
+    /// GUI's rules (`AppState::notify_group_gone`).
+    pub(super) fn on_group_gone(&mut self, conversation: ConversationId, message_id: i64) {
+        if self.catching_up.is_some() || self.looking_at(&conversation) {
+            return;
+        }
+        let db = self.backend.db().clone();
+        let id = conversation.clone();
+        self.query_then(async move { notifications::read_group_gone(&db, &id, message_id).await }, move |app, found| {
+            let Some((chat, message, by)) = found else { return };
+            let content = app.prefs.content;
+            let showing = content != NotificationSetting::Off && app.notify.protocol.is_some();
+            let rules = if content == NotificationSetting::Off { NotificationSetting::NameAndMessage } else { content };
+            if let Some((title, body)) = notifications::group_gone_notification(&chat, &message, by, rules) {
+                app.post(conversation, title, body, showing);
+                if let Some(unseen) = &mut app.notify.unseen {
+                    unseen.group_gone = true;
+                }
+            }
+        });
+    }
+
+    /// Counts a notification as unseen, and shows it or rings the bell.
+    fn post(&mut self, conversation: ConversationId, title: String, body: String, showing: bool) {
+        let prefs = &self.prefs;
         if prefs.content != NotificationSetting::Off {
             let now = std::time::Instant::now();
-            let unseen = self.notify.unseen.get_or_insert_with(|| Unseen { count: 0, newest: String::new(), chats: Vec::new(), at: now });
+            let unseen = self.notify.unseen.get_or_insert_with(|| Unseen { count: 0, newest: String::new(), chats: Vec::new(), group_gone: false, at: now });
             unseen.count += 1;
             unseen.at = now;
             unseen.newest = format!("{title}: {body}");

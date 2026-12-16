@@ -71,12 +71,28 @@ pub fn toggle_admin(name: &str, is_admin: bool, label_goes: bool) -> Confirmatio
 /// Desktop's `RemoveGroupMemberConfirmationDialog`.
 pub fn remove_member(name: &str, with_link: bool) -> Confirmation {
     let body = if with_link {
-        format!("Remove \"{name}\" from the group? They will not be able to rejoin via the group link.")
+        "They will be notified that you removed them from the group. They will not be able to rejoin via the group link."
     } else {
-        format!("Remove \"{name}\" from the group?")
+        "They will be notified that you removed them from the group."
     };
-    Confirmation { title: String::new(), body, ok: "Remove from group" }
+    Confirmation { title: format!("Remove “{name}” from the group?"), body: body.into(), ok: "Remove" }
 }
+
+/// The same dialog's "Remove and delete messages" (Desktop's "super
+/// remove", commit f53f1eb3), with `groupSuperRemove.send`: what it deletes
+/// on their devices.
+pub fn remove_and_delete(name: &str, group: &str) -> Confirmation {
+    Confirmation {
+        title: format!("Remove “{name}” and delete group messages from their device?"),
+        body: format!(
+            "This will delete all messages, call logs, stories, and the member list from “{group}” on their device. The group name and who removed them will remain."
+        ),
+        ok: "Remove and delete messages",
+    }
+}
+
+/// Said instead when their devices can't.
+pub const DELETE_UNAVAILABLE: &str = "Delete messages is not available for this user.";
 
 /// "Do you really want to leave?"
 pub fn leave() -> Confirmation {
@@ -92,16 +108,71 @@ pub fn leave() -> Confirmation {
 pub fn end_group(title: &str) -> [Confirmation; 2] {
     [
         Confirmation {
-            title: format!("End \"{title}\"?"),
-            body: "Members will no longer be able to send messages or start calls in the group. They will be notified that you ended the group, and will still have access to message history.".into(),
+            title: format!("End “{title}”?"),
+            body: "Members will no longer be able to send messages or start calls in the group. They will be notified that you ended the group.".into(),
             ok: "End group",
         },
         Confirmation {
-            title: String::new(),
+            title: format!("End “{title}”?"),
             body: "This will end the group permanently. Are you sure you want to proceed?".into(),
             ok: "End group",
         },
     ]
+}
+
+/// Ending the group and deleting its messages for everyone in it, with
+/// `groupSuperRemove.send` (Desktop commit 2a8e00b8).
+pub fn end_and_delete(title: &str) -> Confirmation {
+    Confirmation {
+        title: format!("End “{title}” and delete the group messages for everybody?"),
+        body: "This will delete the group’s messages, call logs, stories, and member list for all members. The group name and who ended the group will remain.".into(),
+        ok: "End group and delete messages",
+    }
+}
+
+/// Asked after [`end_and_delete`] when some members' devices can't; their
+/// names go with it.
+pub fn some_cannot_delete() -> Confirmation {
+    Confirmation {
+        title: "Some members cannot delete messages".into(),
+        body: "Delete messages is not available for some group members. Delete messages for everybody else?".into(),
+        ok: "Delete messages anyway",
+    }
+}
+
+/// Those unable to delete, as [`some_cannot_delete`] lists them: us first,
+/// then by name.
+pub fn unable_names(unable: &[String], me: &str, name: impl Fn(&str) -> String) -> Vec<String> {
+    let mut people: Vec<(bool, String)> =
+        unable.iter().map(|sid| if sid == me { (false, "You".to_owned()) } else { (true, name(sid)) }).collect();
+    people.sort_by_cached_key(|(other, name)| (*other, name.to_lowercase()));
+    people.into_iter().map(|(_, name)| name).collect()
+}
+
+/// How many members' profiles one question asks for, first of those whose
+/// capability we've never read.
+const PROFILES_ASKED: usize = 20;
+
+/// Which of `people` have a device that can't delete a group's messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unable {
+    /// By their profile's `adminRemoveAndDelete`; someone whose profile
+    /// hasn't been read counts too, as in Desktop.
+    pub people: Vec<String>,
+    /// Those of them to load the profile of ([`crate::Command::LoadProfile`]),
+    /// so a later try can go ahead: they may have updated since.
+    pub to_load: Vec<String>,
+}
+
+pub async fn unable_to_delete(db: &signal_store::AppDb, people: Vec<String>) -> Unable {
+    let known = db.settings_with_prefix(crate::SETTING_REMOVE_AND_DELETE).await.unwrap_or_default();
+    sort_unable(&known.into_iter().collect(), people)
+}
+
+fn sort_unable(known: &std::collections::HashMap<String, String>, people: Vec<String>) -> Unable {
+    let people: Vec<String> = people.into_iter().filter(|sid| known.get(sid).is_none_or(|v| v != "1")).collect();
+    let (never, before): (Vec<_>, Vec<_>) = people.iter().cloned().partition(|sid| !known.contains_key(sid));
+    Unable { people, to_load: never.into_iter().chain(before).take(PROFILES_ASKED).collect() }
 }
 
 /// The link's "Reset link".
@@ -264,6 +335,16 @@ mod tests {
         assert_eq!(invites_by_others(&invites, "me"), [("ana".to_owned(), vec!["a".to_owned(), "c".to_owned()])]);
         assert_eq!(revoke_invites("x", 2, "Ana").body, "Revoke 2 invites sent by \"Ana\"?");
         assert_eq!(revoke_invites("Sam", 1, "Ana").body, "Revoke group invite for \"Sam\"?");
+    }
+
+    #[test]
+    fn members_with_an_old_or_unread_client_cant_delete() {
+        let known = [("a", "1"), ("b", "0")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        let people = ["a", "b", "c"].map(str::to_owned).to_vec();
+        let unable = sort_unable(&known, people);
+        assert_eq!(unable, Unable { people: vec!["b".into(), "c".into()], to_load: vec!["c".into(), "b".into()] });
+        let name = |sid: &str| if sid == "c" { "ana".to_owned() } else { "Zoe".to_owned() };
+        assert_eq!(unable_names(&["b".into(), "me".into(), "c".into()], "me", name), ["You", "ana", "Zoe"]);
     }
 
     #[test]

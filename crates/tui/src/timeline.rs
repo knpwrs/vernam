@@ -66,6 +66,8 @@ pub struct Context<'a> {
     /// People's names by service id.
     pub name: &'a dyn Fn(&str) -> String,
     pub group: bool,
+    /// We're an admin of it.
+    pub admin: bool,
     /// A message jumped to from search, drawn highlighted.
     pub highlight: Option<i64>,
     /// The message selected for its actions, drawn marked.
@@ -104,7 +106,7 @@ pub fn layout(messages: &[Message], cx: &Context) -> Laid {
         let first = laid.rows.len();
         laid.starts.insert(message.id, first);
         if let Some(notice) = &message.notice {
-            let text = signal_backend::notice_text::notice_text(notice, |sid| (cx.name)(sid));
+            let text = signal_backend::notice_text::chat_notice_text(notice, cx.admin, |sid| (cx.name)(sid));
             for line in wrap(&[(text, Style::default())], width.saturating_sub(4)) {
                 let text: String = line.iter().map(|(g, _)| g.as_str()).collect();
                 laid.rows.push(Row::Text(centered(&text, width, Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC), ' ')));

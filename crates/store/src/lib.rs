@@ -20,6 +20,7 @@ mod compose;
 mod content;
 mod data_dir;
 mod early;
+mod group_delete;
 mod hidden_sticker_packs;
 mod message_requests;
 mod nickname;
@@ -41,6 +42,7 @@ pub use compose::*;
 pub use content::*;
 pub use data_dir::*;
 pub use early::*;
+pub use group_delete::{GroupDeletion, GroupGone};
 pub use hidden_sticker_packs::*;
 pub use message_requests::*;
 pub use nickname::*;
@@ -69,6 +71,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Schema(String),
+    /// A message for a group whose messages an admin had deleted.
+    #[error("the group's messages were deleted")]
+    GroupDeleted,
 }
 
 /// Stable conversation key.
@@ -521,6 +526,10 @@ pub const KEEP_MUTED_CHATS_ARCHIVED: &str = "keep_muted_chats_archived";
 /// settings row rather than a column, so no migration was needed.
 pub const DRAFT_STYLES: &str = "draft_styles:";
 
+/// Setting prefix: the shared names a group's warning was closed on, by the
+/// group's id.
+pub const NAME_COLLISIONS: &str = "name_collisions.";
+
 /// Settings key prefix (followed by a conversation id, `d:` and their
 /// service id for a person): the CDN path of a photo we haven't downloaded
 /// because the chat isn't accepted (Desktop's `remoteAvatarUrl`, kept by
@@ -595,6 +604,11 @@ pub struct GroupState {
     /// Where we stand in the group.
     #[serde(default)]
     pub membership: Membership,
+    /// An admin removed us, or ended the group, and had its messages
+    /// deleted here (Desktop's `deleteData` on the conversation; see
+    /// [`AppDb::delete_group_data`]). Being added again clears it.
+    #[serde(default)]
+    pub data_deleted: bool,
 }
 
 /// A group's link (`https://signal.group/#…`) while it's on.
@@ -864,14 +878,25 @@ pub enum GroupNotice {
     /// `member` joined or was added.
     Added { member: Option<String> },
     /// `member` left (when they're who changed it) or was removed.
-    Removed { member: Option<String> },
+    /// `delete_data`: an admin had the group's messages deleted on their
+    /// device too (Desktop's `member-remove` with `deleteData`).
+    Removed {
+        member: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delete_data: bool,
+    },
     Admin { member: Option<String>, admin: bool },
     /// Who may edit the group's details: only admins, or all members.
     InfoAccess { admins_only: bool },
     /// Who may add members.
     MemberAccess { admins_only: bool },
     AnnouncementsOnly { on: bool },
-    Ended,
+    /// An admin ended the group (`terminate`), for `delete_data` deleting
+    /// its messages on every member's devices.
+    Ended {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delete_data: bool,
+    },
     /// `member` joined by the group link (Desktop's `member-add-from-link`).
     JoinedByLink { member: Option<String> },
     /// `member` accepted an invitation (`member-add-from-invite`).
@@ -903,6 +928,12 @@ impl Conversation {
     /// `areWePending`).
     pub fn invited(&self) -> bool {
         matches!(self.group_state.membership, Membership::Invited { .. })
+    }
+
+    /// An admin removed us from this group, or ended it, and had its
+    /// messages deleted here.
+    pub fn data_deleted(&self) -> bool {
+        self.group_state.data_deleted && (self.left || self.ended)
     }
 
     /// Who brought us into this group: who invited us, or added us
@@ -2046,6 +2077,8 @@ impl AppDb {
         let draft = draft.filter(|d| !d.is_empty());
         let key = format!("{DRAFT_STYLES}{}", id.0);
         let mut tx = self.write().await?;
+        // Typed just before an admin had the group's messages deleted.
+        let draft = if draft.is_some() && group_delete::is_data_deleted(&mut *tx, id).await? { None } else { draft };
         sqlx::query("UPDATE conversations SET draft = ? WHERE id = ?").bind(draft).bind(&id.0).execute(&mut *tx).await?;
         if draft.is_some() && !styles.is_empty() {
             sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
@@ -2303,6 +2336,10 @@ impl AppDb {
     pub async fn insert_received(&self, msg: &NewMessage, view_once: Option<ViewOnce>, server_guid: Option<&str>) -> Result<i64> {
         let mut tx = self.write().await?;
         ensure_conversation(&mut tx, &msg.conversation_id).await?;
+        // On its way in, or sent, while they were being deleted.
+        if group_delete::is_data_deleted(&mut *tx, &msg.conversation_id).await? {
+            return Err(Error::GroupDeleted);
+        }
         let incoming = msg.direction == Direction::Incoming;
         let author_key = msg.author.as_deref().unwrap_or("");
         let inserted: Option<i64> = sqlx::query_scalar(
@@ -3191,6 +3228,9 @@ impl AppDb {
     }
 
     pub async fn set_left(&self, id: &ConversationId, left: bool) -> Result<()> {
+        if !left {
+            self.call_off_group_deletion(id).await?;
+        }
         self.set_flag(id, "left_group", left).await
     }
 

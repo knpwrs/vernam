@@ -217,7 +217,11 @@ pub fn preview(saved: &SavedMessage, author: Option<&str>, chat: Option<&str>, a
     let message = &saved.message;
     let name = |sid: &str| app.titles.get(sid).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| "Unknown".into());
     let text = match (&message.notice, &message.poll, &message.content) {
-        (Some(notice), _, _) => signal_backend::notice_text::notice_text(notice, name),
+        (Some(notice), _, _) => {
+            let me = app.our_aci.as_deref().unwrap_or_default();
+            let admin = app.conversation(&message.conversation_id).is_some_and(|c| signal_backend::group_actions::we_are_admin(c, me));
+            signal_backend::notice_text::chat_notice_text(notice, admin, name)
+        }
         _ if message.deleted => "This message was deleted".into(),
         _ if message.view_once.is_some() => "View-once media".into(),
         (None, Some(poll), _) => signal_store::poll_preview(&poll.question),

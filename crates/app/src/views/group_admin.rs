@@ -122,28 +122,11 @@ pub fn member_actions(state: &Entity<AppState>, chat: &Conversation, member: &st
             });
         });
     let (remove_state, remove_group, remove_member, remove_name) = (state.clone(), chat.id.clone(), member.to_owned(), name.to_owned());
-    let with_link = chat.group_state.link.is_some();
     let remove = Button::new("member-remove").label("Remove from group").danger().small().on_click(move |_, window, cx| {
-        confirm_remove(remove_state.clone(), remove_group.clone(), remove_member.clone(), &remove_name, with_link, window, cx);
+        window.close_all_dialogs(cx);
+        crate::views::super_remove::confirm_remove(remove_state.clone(), remove_group.clone(), remove_member.clone(), &remove_name, window, cx);
     });
     vec![div().pt_2().flex().gap_2().child(toggle).child(remove).into_any_element()]
-}
-
-/// Desktop's `RemoveGroupMemberConfirmationDialog`.
-pub fn confirm_remove(
-    state: Entity<AppState>,
-    group: ConversationId,
-    member: String,
-    name: &str,
-    with_link: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let asked = group_actions::remove_member(name, with_link);
-    confirm(None, asked.body, asked.ok, true, window, cx, move |window, cx| {
-        state.read(cx).send(Command::RemoveFromGroup { conversation: group.clone(), service_id: member.clone() });
-        window.close_all_dialogs(cx);
-    });
 }
 
 /// "All members" or "Only Admins", as Desktop's permission selects offer.
@@ -757,7 +740,7 @@ mod tests {
         // Remove Ana: she's gone, and banned from rejoining by the link.
         cx.update(|window, cx| open_member(state.clone(), house.clone(), ANA.into(), window, cx));
         press(cx, "member-remove");
-        press(cx, "ok");
+        click_at(cx, "remove-confirm");
         until(cx, &state, HOUSE, "Ana to be removed", |c| !c.members.iter().any(|m| m == ANA));
         assert!(chat(cx, &state, HOUSE).unwrap().group_state.banned.iter().any(|b| b == ANA));
 

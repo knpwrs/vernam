@@ -80,10 +80,12 @@ pub fn block_chat(title: &str, group: bool, block: bool) -> Confirmation {
 }
 
 /// The chat menu's "Delete chat?": gone here and from your other devices.
-pub fn delete_chat(group: bool) -> Confirmation {
+/// A group we're still in says so (Desktop's
+/// `DeleteMessagesConfirmationDialog`, `areWeMember`).
+pub fn delete_chat(chat: &Conversation) -> Confirmation {
     Confirmation {
         title: "Delete chat?".into(),
-        body: if group {
+        body: if chat.kind == ConversationKind::Group && crate::group_actions::in_group(chat) {
             "All messages in this chat will be deleted from all your devices. You will still be a member of this group."
         } else {
             "All messages in this chat will be deleted from all your devices."

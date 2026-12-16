@@ -698,7 +698,7 @@ impl Actor {
         // Without an era there's no call to name (Desktop records none).
         let Some(era) = era else { return };
         let chat = self.db.conversation(&conversation).await.ok().flatten();
-        if chat.as_ref().is_some_and(|c| c.ended) {
+        if chat.as_ref().is_some_and(|c| c.ended || c.data_deleted()) {
             return;
         }
         let sender_is_admin = match &by {

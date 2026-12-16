@@ -485,6 +485,8 @@ pub struct AppState {
     /// Reaction notifications on screen per chat, taken down once it's
     /// opened (they don't make it unread).
     reaction_notifications: HashMap<ConversationId, Vec<(String, Instant)>>,
+    /// Shown for a group that ended or that we were removed from.
+    gone_notifications: HashMap<ConversationId, Vec<String>>,
     /// Checks for unread reminders hourly while an account is linked.
     reminder_task: Option<Task<()>>,
     /// The account's scheduled messages, soonest first, without their
@@ -679,6 +681,7 @@ impl AppState {
             catching_up: None,
             held_notification: None,
             reaction_notifications: HashMap::new(),
+            gone_notifications: HashMap::new(),
             reminder_task: None,
             scheduled: Vec::new(),
             scheduled_task: None,
@@ -706,7 +709,21 @@ impl AppState {
         }
         self.shown = shown;
         self.window_active &= shown;
+        if shown && let Some(open) = self.selected.clone() {
+            self.gone_seen(&open);
+        }
         cx.notify();
+    }
+
+    /// A chat is in front: the notification that its group is gone goes,
+    /// also one from before a restart.
+    pub fn gone_seen(&mut self, chat: &ConversationId) {
+        self.gone_notifications.remove(chat);
+        if chat.as_group().is_some()
+            && let Some(notifier) = &self.notifier
+        {
+            notifier.remove_in_chats(std::slice::from_ref(chat), std::time::SystemTime::now(), |id| !id.ends_with(":gone"));
+        }
     }
 
     /// Takes down this account's notifications and its part of the Dock's
@@ -714,6 +731,7 @@ impl AppState {
     pub fn forget_notifications(&mut self) {
         if let Some(notifier) = self.notifier.clone() {
             let mut shown: Vec<String> = self.shown_notifications.drain().flat_map(|(_, ids)| ids.into_iter().map(|(id, _)| id)).collect();
+            shown.extend(self.gone_notifications.drain().flat_map(|(_, ids)| ids));
             shown.extend(self.reaction_notifications.drain().flat_map(|(_, ids)| ids.into_iter().map(|(id, _)| id)));
             shown.push(INCOMING_CALL_NOTIFICATION.to_owned());
             notifier.remove(&shown);
@@ -840,6 +858,46 @@ impl AppState {
                     sound: this.prefs.on(crate::prefs::Toggle::NotificationSounds),
                 });
                 track_notification(&mut this.shown_notifications, &chat.id, id);
+            });
+        })
+        .detach();
+    }
+
+    /// Desktop's notification that an admin removed us from a group, or
+    /// ended it (`maybeNotify`'s `groupUpdate`, commit 100b0cd7). It says
+    /// what the chat's notice does, under messages' rules, and isn't shown
+    /// while catching up.
+    fn notify_group_gone(&mut self, conversation: ConversationId, message_id: i64, cx: &mut Context<Self>) {
+        let setting = self.notification_setting;
+        if self.catching_up.is_some() || self.notifier.is_none() || setting == crate::notifications::NotificationSetting::Off {
+            return;
+        }
+        if self.window_active && self.selected.as_ref() == Some(&conversation) {
+            return;
+        }
+        let db = self.backend.db().clone();
+        let query = self.backend.spawn(async move { signal_backend::notifications::read_group_gone(&db, &conversation, message_id).await });
+        cx.spawn(async move |this, cx| {
+            let Some((chat, message, by)) = query.await else { return };
+            let Some((title, body)) = signal_backend::notifications::group_gone_notification(&chat, &message, by, setting) else { return };
+            let _ = this.update(cx, |this, _| {
+                let Some(notifier) = this.notifier.clone() else { return };
+                // Opened meanwhile.
+                if this.window_active && this.selected.as_ref() == Some(&chat.id) {
+                    return;
+                }
+                let id = format!("{}:{message_id}:gone", chat.id.0);
+                notifier.post(&crate::notifications::Notification {
+                    id: &id,
+                    conversation: &chat.id,
+                    title: &title,
+                    subtitle: None,
+                    body: &body,
+                    sound: this.prefs.on(crate::prefs::Toggle::NotificationSounds),
+                });
+                // Its notice doesn't make the chat unread, so it goes when
+                // the chat is opened, whatever else there is read.
+                this.gone_notifications.entry(chat.id.clone()).or_default().push(id);
             });
         })
         .detach();
@@ -1096,7 +1154,9 @@ impl AppState {
         // over (none rings at launch). The first time, a reaction's stays
         // too: one that came before reactions were kept unread doesn't make
         // its chat unread, so a read chat may have one not yet seen.
-        notifier.remove_in_chats(&read, loaded_at, move |id| if first { id.contains(":react-") } else { id == INCOMING_CALL_NOTIFICATION });
+        notifier.remove_in_chats(&read, loaded_at, move |id| {
+            id.ends_with(":gone") || if first { id.contains(":react-") } else { id == INCOMING_CALL_NOTIFICATION }
+        });
         self.unread_chats = Some(unread);
         let badge: usize = all().map(|c| badge_count(c) as usize).sum();
         notifier.set_badge(badge);
@@ -1421,13 +1481,17 @@ impl AppState {
             Event::ReactionsRead { conversation, message_id, authors } => {
                 self.drop_reaction_notifications(&conversation, message_id, &authors)
             }
+            Event::GroupGone { conversation, message_id } => self.notify_group_gone(conversation, message_id, cx),
             Event::PollActivity { conversation, message_id, sender, ended } => {
                 self.notify_poll(conversation, message_id, sender, ended, cx)
             }
             Event::ConversationCleared(conversation) => {
                 self.saved_changed(None, &conversation, cx);
-                cx.emit(AppEvent::ConversationCleared(conversation));
+                cx.emit(AppEvent::ConversationCleared(conversation.clone()));
                 self.reload_conversations(cx);
+                // A group's messages deleted by its admin take these too.
+                self.scheduled_gone(conversation, cx);
+                self.reload_chat_colors(cx);
             }
             Event::ConversationRemoved(conversation) => {
                 self.saved_changed(None, &conversation, cx);
@@ -1436,21 +1500,8 @@ impl AppState {
                     self.select(None, cx);
                 }
                 self.reload_conversations(cx);
-                // Its scheduled messages went with it, and their files go now.
-                let files: Vec<_> = self
-                    .scheduled
-                    .iter()
-                    .filter(|m| m.conversation == conversation)
-                    .flat_map(|m| m.attachments.iter().cloned())
-                    .collect();
-                if self.scheduled.iter().any(|m| m.conversation == conversation) {
-                    self.reload_scheduled(cx);
-                }
-                if !files.is_empty() {
-                    let dir = self.scheduled_dir();
-                    // Runs on the backend's runtime; the handle needn't be awaited.
-                    drop(self.backend.spawn(async move { signal_store::remove_scheduled_files(&dir, &files).await }));
-                }
+                self.gone_seen(&conversation);
+                self.scheduled_gone(conversation, cx);
             }
             Event::Typing {
                 conversation,
@@ -2115,6 +2166,32 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// A chat was removed or emptied: where its scheduled messages went with
+    /// it, their files go now too.
+    fn scheduled_gone(&mut self, conversation: ConversationId, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        let mut any = false;
+        for message in self.scheduled.iter().filter(|m| m.conversation == conversation) {
+            any = true;
+            files.extend(message.attachments.iter().cloned());
+        }
+        if !any {
+            return;
+        }
+        self.reload_scheduled(cx);
+        if files.is_empty() {
+            return;
+        }
+        let (db, dir) = (self.backend.db().clone(), self.scheduled_dir());
+        // Runs on the backend's runtime; the handle needn't be awaited.
+        drop(self.backend.spawn(async move {
+            // Kept when the chat was only emptied by hand.
+            if db.scheduled_messages().await.is_ok_and(|left| left.iter().all(|m| m.conversation != conversation)) {
+                signal_store::remove_scheduled_files(&dir, &files).await;
+            }
+        }));
     }
 
     /// Where scheduled messages' photos and files are kept.
@@ -3637,6 +3714,9 @@ impl AppState {
     }
 
     pub fn select(&mut self, id: Option<ConversationId>, cx: &mut Context<Self>) {
+        if let Some(opened) = &id {
+            self.gone_seen(opened);
+        }
         // The deleted-account chat never opens (Desktop's
         // `onConversationOpened` returns for it, commit 66e6083).
         if self.selected == id || id.as_ref().is_some_and(ConversationId::is_deleted_account) {

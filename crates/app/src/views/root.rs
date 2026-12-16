@@ -66,7 +66,12 @@ impl RootView {
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
                 // In front only while the window shows this account.
-                this.state.update(cx, |state, _| state.window_active = active && state.shown);
+                this.state.update(cx, |state, _| {
+                    state.window_active = active && state.shown;
+                    if state.window_active && let Some(open) = state.selected.clone() {
+                        state.gone_seen(&open);
+                    }
+                });
                 // Desktop refreshes its remote config when it becomes active.
                 if active {
                     this.state.read(cx).send(signal_backend::Command::RefreshRemoteConfig);
@@ -1335,12 +1340,101 @@ mod tests {
         wait(&mut cx, "its composer", &|cx| cx.debug_bounds("emoji-button").is_some());
         assert!(cx.debug_bounds("group-ended").is_none());
 
-        state.read_with(&cx, |s, _| s.send(signal_backend::Command::EndGroup { conversation: hikers.clone() }));
+        state.read_with(&cx, |s, _| s.send(signal_backend::Command::EndGroup { conversation: hikers.clone(), delete_data: false }));
         wait(&mut cx, "Desktop's ended notice", &|cx| cx.debug_bounds("group-ended").is_some());
         assert!(cx.debug_bounds("emoji-button").is_none(), "no composer");
         let chat = state.read_with(&cx, |s, _| s.conversation(&hikers).cloned()).unwrap();
         assert!(chat.ended && !chat.can_edit_info && !chat.can_add_members);
         backend.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn ending_a_group_can_delete_its_messages(cx: &mut TestAppContext) {
+        let (mut cx, state, _root, backend, _dir) = demo_window(cx);
+        let group = wait_for_our_group(&mut cx, &state);
+        state.update(&mut cx, |s, cx| s.select(Some(group.id.clone()), cx));
+        wait(&mut cx, "its composer", &|cx| cx.debug_bounds("emoji-button").is_some());
+        // One waits to be sent there, with a file.
+        let scheduled_dir = backend.data_dir().join("scheduled");
+        let (db, dir, message) = (
+            backend.db().clone(),
+            scheduled_dir.clone(),
+            signal_store::NewScheduled {
+                conversation: group.id.clone(),
+                send_at: chrono::Utc::now().timestamp_millis() + 3_600_000,
+                body: "later".into(),
+                extras: Default::default(),
+                files: vec![signal_store::ScheduledFile { bytes: b"plan".to_vec().into(), file_name: Some("plan.txt".into()), kind: signal_store::ScheduledKind::File }],
+            },
+        );
+        futures::executor::block_on(backend.spawn(async move { db.schedule_message(&message, &dir, 0).await.unwrap() }));
+        state.update(&mut cx, |s, cx| s.reload_scheduled(cx));
+        wait(&mut cx, "the scheduled message", &|cx| state.read_with(cx, |s, _| !s.scheduled.is_empty()));
+        cx.update(|window, cx| crate::views::super_remove::confirm_end(state.clone(), group.clone(), window, cx));
+        wait(&mut cx, "the first question", &|cx| cx.debug_bounds("end-group").is_some());
+        click(&mut cx, "end-and-delete");
+        wait(&mut cx, "what it deletes", &|cx| cx.debug_bounds("end-and-delete-confirm").is_some());
+        click(&mut cx, "end-and-delete-confirm");
+        // Someone's devices can't: Cancel goes back to the start.
+        wait(&mut cx, "who can't", &|cx| cx.debug_bounds("end-unable").is_some());
+        click(&mut cx, "mr-cancel");
+        wait(&mut cx, "the first question again", &|cx| cx.debug_bounds("end-group").is_some());
+        assert!(!state.read_with(&cx, |s, _| s.conversation(&group.id).unwrap().ended));
+        click(&mut cx, "end-and-delete");
+        wait(&mut cx, "what it deletes", &|cx| cx.debug_bounds("end-and-delete-confirm").is_some());
+        click(&mut cx, "end-and-delete-confirm");
+        wait(&mut cx, "who can't", &|cx| cx.debug_bounds("end-delete-anyway").is_some());
+        click(&mut cx, "end-delete-anyway");
+        wait(&mut cx, "the group to end", &|cx| cx.debug_bounds("group-ended").is_some());
+        wait(&mut cx, "its messages to go", &|cx| state.read_with(cx, |s, _| s.conversation(&group.id).is_some_and(|c| c.data_deleted())));
+        let chat = state.read_with(&cx, |s, _| s.conversation(&group.id).cloned()).unwrap();
+        assert!(chat.ended && chat.members.is_empty() && chat.title == group.title);
+        wait(&mut cx, "the scheduled message and its file to go", &|cx| {
+            state.read_with(cx, |s, _| s.scheduled.is_empty()) && std::fs::read_dir(&scheduled_dir).unwrap().next().is_none()
+        });
+        // Its details offer archiving and deleting, and no members.
+        cx.update(|window, cx| crate::views::chat_settings::open(state.clone(), chat, window, cx));
+        wait(&mut cx, "its details", &|cx| cx.debug_bounds("group-delete").is_some());
+        assert!(cx.debug_bounds("group-archive").is_some() && cx.debug_bounds("group-ended-banner").is_some());
+        backend.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn removing_someone_can_delete_their_messages(cx: &mut TestAppContext) {
+        let (mut cx, state, _root, backend, _dir) = demo_window(cx);
+        let group = wait_for_our_group(&mut cx, &state);
+        let me = state.read_with(&cx, |s, _| s.account.as_ref().unwrap().aci.clone());
+        let leo = "00000000-0000-4000-8000-0000000000f1";
+        let remove = |cx: &mut VisualTestContext, member: &str, name: &str| {
+            cx.update(|window, cx| {
+                crate::views::super_remove::confirm_remove(state.clone(), group.id.clone(), member.into(), name, window, cx)
+            });
+            wait(cx, "the question", &|cx| cx.debug_bounds("remove-and-delete").is_some());
+            assert!(cx.debug_bounds("remove-confirm").is_some());
+            click(cx, "remove-and-delete");
+            wait(cx, "what it deletes", &|cx| cx.debug_bounds("remove-and-delete-confirm").is_some());
+            click(cx, "remove-and-delete-confirm");
+        };
+        // Leo's devices can't.
+        remove(&mut cx, leo, "Leo");
+        wait(&mut cx, "that they can't", &|cx| cx.debug_bounds("notify-ok").is_some());
+        click(&mut cx, "notify-ok");
+        let member = group.members.iter().find(|m| **m != me && *m != leo).unwrap().clone();
+        remove(&mut cx, &member, "Them");
+        wait(&mut cx, "them to go", &|cx| {
+            state.read_with(cx, |s, _| s.conversation(&group.id).is_some_and(|c| !c.members.contains(&member)))
+        });
+        backend.shutdown();
+    }
+
+    /// The demo's group that we're an admin of.
+    fn wait_for_our_group(cx: &mut VisualTestContext, state: &Entity<AppState>) -> signal_store::Conversation {
+        let find = |s: &AppState| {
+            let me = s.account.as_ref()?.aci.clone();
+            s.conversations.iter().find(|c| crate::views::group_admin::we_are_admin(c, &me) && c.members.len() >= 2).cloned()
+        };
+        wait(cx, "our group", &|cx| state.read_with(cx, |s, _| find(s).is_some()));
+        state.read_with(cx, |s, _| find(s)).unwrap()
     }
 
     /// The demo's stranger with Maya's name, and the group we're invited to.

@@ -2639,6 +2639,8 @@ async fn set_account_attributes<S: Store>(
                 username_change_sync_message: true,
                 // signal-gpui: Desktop advertises it (commit 0a01c0b).
                 reply_privately: true,
+                // signal-gpui: as Desktop (commit f53f1eb3).
+                admin_remove_and_delete: true,
             }),
             discoverable_by_phone_number: true,
             recovery_password: None,

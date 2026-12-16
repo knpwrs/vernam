@@ -76,6 +76,13 @@ impl Actor {
         if self.stories_disabled().await {
             return;
         }
+        // Ours from another device included (Desktop's `handleDataMessage`).
+        if let Some(group) = &story.group
+            && self.is_closed(group).await
+        {
+            debug!("dropping a story for an ended or deleted group");
+            return;
+        }
         if let Some(author) = story.author.clone() {
             if !self.takes_story_from(&author, story.group.as_ref()).await {
                 debug!("story from someone we don't take stories from");

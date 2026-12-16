@@ -42,7 +42,7 @@ pub enum Kind {
 pub fn kind_of(message: &Message, in_call: bool) -> Kind {
     let Some(notice) = &message.notice else { return Kind::None };
     match notice {
-        Notice::Group { change: GroupNotice::Ended, .. } => Kind::None,
+        Notice::Group { change: GroupNotice::Ended { .. }, .. } => Kind::None,
         Notice::Group { .. }
         | Notice::ProfileNameChanged { .. }
         | Notice::SafetyNumberChanged { .. }

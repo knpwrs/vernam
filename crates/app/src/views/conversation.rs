@@ -474,12 +474,14 @@ impl ConversationView {
     /// book, and the collisions already acknowledged.
     fn load_request_details(&mut self, cx: &mut Context<Self>) {
         let chat = self.state.read(cx).conversation(&self.id).cloned();
-        let mut people = chat.as_ref().map(|c| c.members.clone()).unwrap_or_default();
-        people.extend(chat.as_ref().and_then(|c| c.inviter().map(str::to_owned)));
         let backend = self.state.read(cx).backend.clone();
         let db = backend.db().clone();
         let key = crate::views::message_request::acknowledged_key(&self.id);
         let query = backend.spawn(async move {
+            let people = match &chat {
+                Some(chat) => signal_backend::notice_text::people_to_name(&db, chat).await,
+                None => Vec::new(),
+            };
             Ok::<_, signal_store::Error>((
                 db.display_names(&people).await?,
                 db.system_contacts().await?,
@@ -679,12 +681,19 @@ impl ConversationView {
         .detach();
     }
 
+    /// Whether we're an admin of this group now.
+    fn we_are_admin(&self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        let me = state.account.as_ref().map(|a| a.aci.as_str()).unwrap_or_default();
+        state.conversation(&self.id).is_some_and(|c| crate::views::group_admin::we_are_admin(c, me))
+    }
+
     /// "You pinned a message", "Alice set the disappearing message time to
     /// 1 day.": centered, between messages.
     fn render_notice(&self, notice: &signal_store::Notice, show_day: bool, sent_at: i64, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::button::{Button, ButtonVariants as _};
         use signal_store::Notice;
-        let mut text = crate::views::notices::notice_text(notice, |sid| self.reactor_name(Some(sid), cx));
+        let mut text = signal_backend::notice_text::chat_notice_text(notice, self.we_are_admin(cx), |sid| self.reactor_name(Some(sid), cx));
         match notice {
             // Desktop names them as we saved them when they're in our
             // address book (`getStringForProfileChange`).
@@ -5230,9 +5239,11 @@ impl Render for ConversationView {
                         );
                         d.child(bar)
                     }
-                    // Desktop: "You are no longer a member of the group."
+                    // Desktop's `CompositionArea--group-no-longer-member`.
                     Some(_) => d.child(
                         div()
+                            .id("group-left")
+                            .debug_selector(|| "group-left".into())
                             .flex_none()
                             .px_6()
                             .py_4()
@@ -5241,7 +5252,7 @@ impl Render for ConversationView {
                             .text_sm()
                             .text_center()
                             .text_color(palette.text_secondary)
-                            .child("You are no longer a member of the group."),
+                            .child("You can’t send messages because you’re no longer a member of this group."),
                     ),
                     None => {
                         self.composer_shown.set(true);

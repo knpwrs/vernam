@@ -52,6 +52,11 @@ impl Actor {
     /// Changes a group's stored state (under [`Self::group_state_lock`]).
     pub(super) async fn update_group_state(&self, conversation: &ConversationId, change: impl FnOnce(&mut GroupState)) {
         let _lock = self.group_state_lock(conversation).await;
+        self.change_group_state(conversation, change).await;
+    }
+
+    /// [`Self::update_group_state`], for whoever holds the lock.
+    async fn change_group_state(&self, conversation: &ConversationId, change: impl FnOnce(&mut GroupState)) {
         let before = self.stored_group_state(conversation).await;
         let mut state = before.clone();
         change(&mut state);
@@ -70,7 +75,13 @@ impl Actor {
         let conversation = ConversationId::group(&key);
         let pni = self.self_pni().map(|p| p.service_id_string());
         let me = self.self_aci();
-        self.update_group_state(&conversation, |state| *state = mapping::full_group_state(&group, key, &me, pni.as_deref(), state))
+        // Under the lock to the end: a deletion waits for it, then empties
+        // both. One that came first leaves nothing to write here.
+        let _lock = self.group_state_lock(&conversation).await;
+        if self.db.is_data_deleted(&conversation).await.unwrap_or(false) {
+            return;
+        }
+        self.change_group_state(&conversation, |state| *state = mapping::full_group_state(&group, key, &me, pni.as_deref(), state))
             .await;
         if let Err(error) = self.store.save_group(key, group).await {
             warn!(%error, "failed to save the group");
@@ -78,14 +89,14 @@ impl Actor {
     }
 
     /// A change built from the group as the server has it now, sent with
-    /// [`Self::submit_group_change`]; `extra` are others to tell (Desktop's
+    /// [`Self::submit_group_change`]; `telling` has others to tell (Desktop's
     /// `extraConversationsForSend`: whoever was removed). Errors are
     /// reported as `what`.
     async fn admin_change(
         self: &Rc<Self>,
         conversation: &ConversationId,
         what: &str,
-        extra: Vec<String>,
+        telling: impl Into<Telling>,
         build: impl AsyncFnOnce(&GroupSession, &Group, Aci, &mut Actions) -> anyhow::Result<()>,
     ) -> bool {
         let result = async {
@@ -100,7 +111,7 @@ impl Actor {
             }
             let mut actions = Actions { version: current.version + 1, ..Default::default() };
             build(&session, &current, me, &mut actions).await?;
-            self.submit_group_change(&session, conversation, key, &current, actions, extra).await
+            self.submit_group_change(&session, conversation, key, &current, actions, telling.into()).await
         }
         .await;
         match result {
@@ -114,11 +125,25 @@ impl Actor {
 
     /// Desktop's `removeFromGroupV2`: a request to join is turned down, an
     /// invitation revoked, a member removed (the last two banned from
-    /// rejoining by the link). They're told too.
-    pub(super) async fn remove_from_group(self: Rc<Self>, conversation: ConversationId, service_id: String) {
+    /// rejoining by the link). They're told too. `delete_data`: a removed
+    /// member's devices delete the group's messages (commit f53f1eb3).
+    pub(super) async fn remove_from_group(self: Rc<Self>, conversation: ConversationId, service_id: String, delete_data: bool) {
         let Some(target) = ServiceId::parse_from_service_id_string(&service_id) else { return };
+        if delete_data && !crate::remote_config().group_super_remove_send() {
+            return self.error("couldn't remove them", "deleting their messages isn't enabled for this account");
+        }
+        let telling = Telling {
+            extra: vec![service_id],
+            delete_data: match target {
+                ServiceId::Aci(aci) if delete_data => Some(presage::proto::group_context_v2::DeleteData {
+                    member_acis: vec![presage::libsignal_service::prelude::Uuid::from(aci).as_bytes().to_vec()],
+                    terminate: None,
+                }),
+                _ => None,
+            },
+        };
         let limit = crate::remote_config().group_size_hard_limit();
-        self.admin_change(&conversation, "couldn't remove them", vec![service_id], async |session, group, me, actions| {
+        self.admin_change(&conversation, "couldn't remove them", telling, async |session, group, me, actions| {
             let aci = match target {
                 ServiceId::Aci(aci) => Some(aci),
                 ServiceId::Pni(_) => None,
@@ -237,7 +262,7 @@ impl Actor {
             let mut actions = Actions { version: info.version + 1, ..Default::default() };
             admin::deny_request(&session.secret, None, me, me, 0, &mut actions)?;
             let signed = session.modify_with_link(actions, Some(&password)).await?;
-            self.apply_group_change(key, &signed, self.next_timestamp()).await;
+            self.apply_group_change(key, &signed, self.next_timestamp(), None).await;
             anyhow::Ok(())
         }
         .await;
@@ -282,7 +307,7 @@ impl Actor {
             fetched.insert(conversation.clone(), std::time::Instant::now());
         }
         let stored = self.db.conversation(&conversation).await.ok().flatten();
-        if stored.as_ref().is_none_or(|c| c.left || matches!(c.group_state.membership, Membership::Requesting { .. })) {
+        if stored.as_ref().is_none_or(|c| c.left || c.data_deleted() || matches!(c.group_state.membership, Membership::Requesting { .. })) {
             return;
         }
         let _lock = self.group_lock(&conversation).await;
@@ -441,18 +466,19 @@ impl Actor {
             self.update_group_state(&conversation, |state| state.membership = Membership::Requesting { password }).await;
             let _ = self.db.set_left(&conversation, true).await;
             if let Some(signed) = signed {
-                self.apply_group_change(key, &signed, self.next_timestamp()).await;
+                self.apply_group_change(key, &signed, self.next_timestamp(), None).await;
             }
             self.emit(Event::ConversationsChanged);
             return Ok(());
         }
         let signed = signed.context("no change to apply")?;
         let timestamp = self.next_timestamp();
-        self.apply_group_change(key, &signed, timestamp).await;
+        self.apply_group_change(key, &signed, timestamp, None).await;
         let group = session.fetch().await?;
         let revision = group.version;
-        self.save_full_group(key, group).await;
+        // First: a deleted group we're out of isn't written to.
         let _ = self.db.set_left(&conversation, false).await;
+        self.save_full_group(key, group).await;
         self.titled.borrow_mut().remove(&conversation);
         self.ensure_title(&conversation).await;
         self.emit(Event::ConversationsChanged);
@@ -466,7 +492,7 @@ impl Actor {
         });
         // The members hear of it from us, as of any change.
         let data = DataMessage {
-            group_v2: Some(GroupContextV2 { master_key: Some(key.to_vec()), revision: Some(revision), group_change: Some(signed) }),
+            group_v2: Some(GroupContextV2 { master_key: Some(key.to_vec()), revision: Some(revision), group_change: Some(signed), delete_data: None }),
             timestamp: Some(timestamp as u64),
             ..Default::default()
         };

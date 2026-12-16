@@ -161,6 +161,13 @@ impl RemoteConfig {
         self.feature("groupTerminate.send")
     }
 
+    /// Admins deleting a group's messages on the devices of someone they
+    /// remove, or of everyone when they end it (`groupSuperRemove.send`,
+    /// Desktop commit f53f1eb3).
+    pub fn group_super_remove_send(&self) -> bool {
+        self.feature("groupSuperRemove.send")
+    }
+
     /// `desktop.calling.smartFlushing`: WebRTC's NetEq smart flushing field
     /// trial value, when set (Desktop commit f3b7a60).
     pub fn calling_smart_flushing(&self) -> Option<&str> {
@@ -458,6 +465,8 @@ mod tests {
         assert!(RemoteConfig::from_pairs([("desktop.privateReply.send.prod", "8.30.0")]).private_reply_send());
         assert!(!RemoteConfig::from_pairs([("desktop.privateReply.send.beta", "8.30.0")]).private_reply_send());
         assert!(!RemoteConfig::default().private_reply_send());
+        assert!(RemoteConfig::from_pairs([("desktop.groupSuperRemove.send.prod", "8.30.0")]).group_super_remove_send());
+        assert!(!RemoteConfig::from_pairs([("desktop.groupSuperRemove.send.beta", "8.30.0")]).group_super_remove_send());
     }
 
     #[test]

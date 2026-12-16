@@ -270,7 +270,7 @@ pub fn build(
     menu = menu.item(
         PopupMenuItem::new("Delete")
             .icon(IconName::Trash)
-            .on_click(move |_, window, cx| confirm_delete_chat(delete_state.clone(), delete_id.clone(), group, window, cx)),
+            .on_click(move |_, window, cx| confirm_delete_chat(delete_state.clone(), delete_id.clone(), window, cx)),
     );
     // Desktop doesn't offer leaving an ended group.
     if group && !conversation.left && !conversation.ended {
@@ -312,8 +312,9 @@ pub fn confirm_block(
 }
 
 /// Desktop's "Delete chat?": gone here and from your other devices.
-pub fn confirm_delete_chat(state: Entity<AppState>, conversation: ConversationId, group: bool, window: &mut Window, cx: &mut App) {
-    let asked = signal_backend::chat_actions::delete_chat(group);
+pub fn confirm_delete_chat(state: Entity<AppState>, conversation: ConversationId, window: &mut Window, cx: &mut App) {
+    let Some(chat) = state.read(cx).conversation(&conversation) else { return };
+    let asked = signal_backend::chat_actions::delete_chat(chat);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (state, conversation) = (state.clone(), conversation.clone());
         alert

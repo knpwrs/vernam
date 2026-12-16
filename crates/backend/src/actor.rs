@@ -10,6 +10,7 @@ mod calls;
 mod early;
 mod group_admin;
 mod group_calls;
+mod group_updates;
 mod hidden_sticker_packs;
 mod polls;
 mod sticker_favorites;
@@ -171,8 +172,25 @@ struct Upload {
     transcode: Option<usize>,
 }
 
+/// Who hears of a group change of ours besides its members and those
+/// invited, and whose devices it has delete the group's messages.
+#[derive(Default)]
+struct Telling {
+    extra: Vec<String>,
+    delete_data: Option<presage::proto::group_context_v2::DeleteData>,
+}
+
+impl From<Vec<String>> for Telling {
+    fn from(extra: Vec<String>) -> Self {
+        Self { extra, delete_data: None }
+    }
+}
+
 /// Outbound work, processed one at a time so sessions are never ratcheted concurrently.
 enum Outbound {
+    /// Empties presage's copy of a group we ended and deleted, after what
+    /// tells its members has gone.
+    ForgetGroup { key: [u8; 32] },
     Send {
         conversation: ConversationId,
         body: ContentBody,
@@ -575,6 +593,8 @@ struct Actor {
     long_text_retries: RefCell<HashMap<i64, i64>>,
     /// Our poll votes still sending when the app last quit were queued again.
     poll_votes_resumed: RefCell<bool>,
+    /// Tries kept group changes again (`group_updates.rs`).
+    group_updates_wake: tokio::sync::Notify,
     /// Reads attachments from the backup (media) tier.
     backup_media: crate::backup_media::BackupMedia,
     /// Held across a story list edit's read and write of the saved lists,
@@ -707,6 +727,7 @@ pub(crate) async fn run(
         long_texts_resumed: RefCell::new(false),
         long_text_retries: RefCell::default(),
         poll_votes_resumed: RefCell::new(false),
+        group_updates_wake: tokio::sync::Notify::new(),
         backup_media: Default::default(),
         story_lists_edit: tokio::sync::Mutex::new(()),
         expiry: tokio::sync::Notify::new(),
@@ -741,6 +762,7 @@ pub(crate) async fn run(
 
     if actor.store.is_registered().await {
         actor.emit_favorite_sticker_ids().await;
+        actor.finish_group_deletions().await;
         match Manager::load_registered(actor.store.clone()).await {
             Ok(manager) => actor.start_session(manager, false).await,
             Err(error) => {
@@ -1128,7 +1150,9 @@ impl Actor {
                     self.create_group(title, members, avatar, expire_timer).await
                 }
                 Command::SetGroupAvatar { conversation, image } => self.set_group_avatar(conversation, image).await,
-                Command::RemoveFromGroup { conversation, service_id } => self.remove_from_group(conversation, service_id).await,
+                Command::RemoveFromGroup { conversation, service_id, delete_data } => {
+                    self.remove_from_group(conversation, service_id, delete_data).await
+                }
                 Command::SetGroupAdmin { conversation, member, admin } => self.set_group_admin(conversation, member, admin).await,
                 Command::SetGroupPermission { conversation, permission } => {
                     self.set_group_permission(conversation, permission).await
@@ -1227,7 +1251,7 @@ impl Actor {
                 Command::Stop => {}
                 Command::SkipHistory => self.skip_history().await,
                 Command::AddGroupMembers { conversation, members } => self.add_group_members(conversation, members).await,
-                Command::EndGroup { conversation } => self.end_group(conversation).await,
+                Command::EndGroup { conversation, delete_data } => self.end_group(conversation, delete_data).await,
                 Command::RefreshRemoteConfig => self.maybe_refresh_remote_config().await,
                 Command::Resumed => {
                     if let Some(manager) = self.manager() {
@@ -1436,10 +1460,13 @@ impl Actor {
                 if !self.early_retried.replace(true) {
                     self.retry_early_events(manager, true).await;
                 }
+                // Connected (again): what couldn't go is tried now.
+                self.group_updates_wake.notify_waiters();
                 if !self.long_texts_resumed.replace(true) {
                     tokio::task::spawn_local(self.clone().resume_long_texts(manager.clone()));
                 }
                 if !self.poll_votes_resumed.replace(true) {
+                    self.resume_group_updates().await;
                     self.resume_poll_votes().await;
                 }
                 if !self.storage_synced.replace(true) {
@@ -1489,13 +1516,25 @@ impl Actor {
                     self.on_call_message(&content.metadata.sender, device, at, call).await;
                     return;
                 }
-                if let Some((key, change, at)) = mapping::group_change_of(&content) {
+                if let Some(received) = mapping::group_change_of(&content) {
                     let _phase = self.phase("group change");
-                    if crate::groups::signed_by_server(&crate::groups::server_params(manager), key, &change) {
-                        self.apply_group_change(key, &change, at).await;
+                    if crate::groups::signed_by_server(&crate::groups::server_params(manager), received.key, &received.change) {
+                        self.apply_group_change(received.key, &received.change, received.at, received.delete.as_ref()).await;
                     } else {
                         // The revision below still fetches the group anew.
-                        warn!("ignoring a group change the group server didn't sign");
+                        warn!("ignoring a group change the group server didn't sign for this group");
+                    }
+                }
+                if let Some((key, revision)) = mapping::group_revision_of(&content) {
+                    self.note_added_back(key, revision).await;
+                    // presage kept what came before handing it over, an
+                    // edit's or a reply's text included.
+                    if self.db.is_data_deleted(&ConversationId::group(&key)).await.unwrap_or(false) {
+                        use presage::store::ContentsStore as _;
+                        let mut store = self.store.clone();
+                        if let Err(error) = store.clear_thread(&presage::store::Thread::Group(key)).await {
+                            warn!(%error, "failed to clear what came for a deleted group");
+                        }
                     }
                 }
                 // A newer revision can come without the change itself (the
@@ -1559,9 +1598,9 @@ impl Actor {
                     // applied above).
                     if let Action::Insert { message, .. } = &action
                         && message.conversation_id.as_group().is_some()
-                        && self.is_ended(&message.conversation_id).await
+                        && self.is_closed(&message.conversation_id).await
                     {
-                        info!("dropping a message for an ended group");
+                        info!("dropping a message for an ended or deleted group");
                         continue;
                     }
                     // Its delivery receipt, once it's stored: only for what
@@ -1816,6 +1855,7 @@ impl Actor {
                             });
                         }
                     }
+                    Err(signal_store::Error::GroupDeleted) => info!("dropping a message for a group deleted meanwhile"),
                     Err(error) => self.error("failed to store message", error),
                 }
             }
@@ -1849,7 +1889,7 @@ impl Actor {
                     },
                 };
                 // Desktop's `notifyTyping` drops them in ended groups.
-                if self.is_ended(&conversation).await {
+                if self.is_closed(&conversation).await {
                     return;
                 }
                 self.emit(Event::Typing { conversation, author: sender, started });
@@ -1866,6 +1906,9 @@ impl Actor {
                 }
             }
             Action::Notice { conversation, at, notice } => {
+                if self.is_closed(&conversation).await {
+                    return;
+                }
                 // Theirs counts as unread, as Desktop's unsupported message
                 // is an incoming message.
                 let unread = matches!(notice, signal_store::Notice::UnsupportedMessage { who: Some(_) });
@@ -2019,11 +2062,18 @@ impl Actor {
     }
 
     /// Adds a timeline notice and shows it.
-    async fn notice(&self, conversation: &ConversationId, at: i64, notice: signal_store::Notice) {
+    /// Returns its id when it's new.
+    async fn notice(&self, conversation: &ConversationId, at: i64, notice: signal_store::Notice) -> Option<i64> {
         match self.db.insert_notice(conversation, at, &notice).await {
-            Ok(Some(id)) => self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id: id }),
-            Ok(None) => {}
-            Err(error) => self.error("failed to add notice", error),
+            Ok(Some(id)) => {
+                self.emit(Event::MessageChanged { conversation: conversation.clone(), message_id: id });
+                Some(id)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                self.error("failed to add notice", error);
+                None
+            }
         }
     }
 
@@ -2225,7 +2275,7 @@ impl Actor {
         // Members' apps learn of the group from its first message.
         let timestamp = self.next_timestamp() as u64;
         let data = DataMessage {
-            group_v2: Some(GroupContextV2 { master_key: Some(key.to_vec()), revision: Some(0), group_change: None }),
+            group_v2: Some(GroupContextV2 { master_key: Some(key.to_vec()), revision: Some(0), group_change: None, delete_data: None }),
             timestamp: Some(timestamp),
             ..Default::default()
         };
@@ -2282,9 +2332,15 @@ impl Actor {
     /// Desktop's "End group" (`terminateGroup`, `buildTerminateChange`): an
     /// admin ends the group for everyone, for good. Behind the remote
     /// config's `groupTerminate.send`.
-    async fn end_group(self: Rc<Self>, conversation: ConversationId) {
+    ///
+    /// `delete_data`: every member's devices delete the group's messages,
+    /// ours included (`groupSuperRemove.send`, commit f53f1eb3).
+    async fn end_group(self: Rc<Self>, conversation: ConversationId, delete_data: bool) {
         if !crate::remote_config().group_terminate_send() {
             return self.error("couldn't end the group", "not enabled for this account");
+        }
+        if delete_data && !crate::remote_config().group_super_remove_send() {
+            return self.error("couldn't end the group", "deleting its messages isn't enabled for this account");
         }
         let stored = self.db.conversation(&conversation).await.ok().flatten();
         if stored.as_ref().is_some_and(|c| c.ended || c.left) {
@@ -2293,12 +2349,26 @@ impl Actor {
         if !self.is_group_admin(&conversation, &self.self_aci()).await {
             return self.error("couldn't end the group", "only admins can end a group");
         }
-        let result = self
-            .change_group(&conversation, |_, actions| {
-                actions.terminate_group = Some(presage::proto::group_change::actions::TerminateGroupAction {});
-                Ok(())
-            })
-            .await;
+        let result = async {
+            let manager = self.manager().ok_or_else(|| anyhow::anyhow!("not connected"))?;
+            let key: [u8; 32] =
+                conversation.as_group().and_then(|k| k.try_into().ok()).ok_or_else(|| anyhow::anyhow!("not a group"))?;
+            let _lock = self.group_lock(&conversation).await;
+            let session = crate::groups::GroupSession::new(&manager, key).await?;
+            let current = session.fetch().await?;
+            let actions = presage::proto::group_change::Actions {
+                version: current.version + 1,
+                terminate_group: Some(presage::proto::group_change::actions::TerminateGroupAction { clear_membership: delete_data }),
+                ..Default::default()
+            };
+            let telling = Telling {
+                delete_data: delete_data
+                    .then(|| presage::proto::group_context_v2::DeleteData { member_acis: Vec::new(), terminate: Some(true) }),
+                ..Default::default()
+            };
+            self.submit_group_change(&session, &conversation, key, &current, actions, telling).await
+        }
+        .await;
         if let Err(error) = result {
             warn!(error = %format!("{error:#}"), "couldn't end the group");
             // Desktop's `TerminateGroupFailedModal`.
@@ -2408,11 +2478,11 @@ impl Actor {
     ) -> anyhow::Result<()> {
         let mut actions = presage::proto::group_change::Actions { version: current.version + 1, ..Default::default() };
         build(&session.operations, &mut actions)?;
-        self.submit_group_change(session, conversation, key, current, actions, Vec::new()).await
+        self.submit_group_change(session, conversation, key, current, actions, Telling::default()).await
     }
 
     /// Has the group server apply `actions`, applies the change here, then
-    /// sends it to the members, the people invited, and `extra` (Desktop's
+    /// sends it to the members, the people invited, and `telling.extra` (Desktop's
     /// `modifyGroupV2`, with `getGroupV2Info({ includePendingMembers: true,
     /// extraConversationsForSend })`).
     pub(super) async fn submit_group_change(
@@ -2422,7 +2492,7 @@ impl Actor {
         key: [u8; 32],
         current: &presage::libsignal_service::groups_v2::Group,
         actions: presage::proto::group_change::Actions,
-        extra: Vec<String>,
+        telling: Telling,
     ) -> anyhow::Result<()> {
         let signed = session.modify(actions).await?;
         let timestamp = self.next_timestamp();
@@ -2432,17 +2502,38 @@ impl Actor {
             master_key: Some(key.to_vec()),
             revision: Some(current.version + 1),
             group_change: Some(signed.clone()),
+            delete_data: telling.delete_data.clone(),
         };
         let expire_timer = self.db.conversation(conversation).await.ok().flatten().map(|c| c.expire_timer);
-        self.apply_group_change(key, &signed, timestamp).await;
-        let left = self.db.conversation(conversation).await.ok().flatten().is_some_and(|c| c.left);
-        let after = if left { None } else { session.fetch().await.ok() };
+        // Who the request to delete is for: whoever is removed, or everyone.
+        let deleters: HashSet<String> = match &telling.delete_data {
+            Some(data) if data.terminate == Some(true) => {
+                current.members.iter().map(|m| m.aci.service_id_string()).filter(|sid| *sid != self.self_aci()).collect()
+            }
+            Some(_) => telling.extra.iter().cloned().collect(),
+            None => HashSet::new(),
+        };
+        let data = DataMessage {
+            group_v2: Some(context),
+            timestamp: Some(timestamp as u64),
+            expire_timer: expire_timer.filter(|t| *t > 0),
+            ..Default::default()
+        };
+        // Before anything that can fail or take a while: the change can't be
+        // made again.
+        self.keep_group_update(&data, timestamp as u64, deleters).await;
+        let delete = telling.delete_data.map(|data| mapping::DeleteRequest { data, sender: self.self_aci(), sending: true });
+        self.apply_group_change(key, &signed, timestamp, delete.as_ref()).await;
+        let chat = self.db.conversation(conversation).await.ok().flatten();
+        // Ended and deleted (`clearMembership`): nobody's in it to read it.
+        let gone = chat.as_ref().is_some_and(|c| c.left || c.data_deleted());
+        let after = if gone { None } else { session.fetch().await.ok() };
         // Those invited, before or after the change, hear of it too.
         let me = self.self_aci();
         let group = after.as_ref().unwrap_or(current);
         // Someone just removed or turned down is out even when the group
         // couldn't be read again.
-        let put_out: HashSet<String> = extra.iter().cloned().collect();
+        let put_out: HashSet<String> = telling.extra.iter().cloned().collect();
         let members: HashSet<String> =
             group.members.iter().map(|m| m.aci.service_id_string()).filter(|sid| !put_out.contains(sid)).collect();
         let mut others: Vec<String> = current
@@ -2453,7 +2544,7 @@ impl Actor {
                 ServiceId::Aci(aci) => Some(aci.service_id_string()),
                 ServiceId::Pni(_) => None,
             })
-            .chain(extra.into_iter().filter(|sid| Aci::parse_from_service_id_string(sid).is_some()))
+            .chain(telling.extra.into_iter().filter(|sid| Aci::parse_from_service_id_string(sid).is_some()))
             .filter(|sid| *sid != me && !members.contains(sid))
             .collect();
         others.sort();
@@ -2475,17 +2566,16 @@ impl Actor {
         self.titled.borrow_mut().remove(conversation);
         self.ensure_title(conversation).await;
         self.emit(Event::ConversationsChanged);
-        let data = DataMessage {
-            group_v2: Some(context),
-            timestamp: Some(timestamp as u64),
-            expire_timer: expire_timer.filter(|t| *t > 0),
-            ..Default::default()
-        };
         for recipient in others {
-            let outside = !invited.contains(&recipient);
+            // Nobody's in a group deleted as it ended.
+            let outside = gone || !invited.contains(&recipient);
             self.enqueue(Outbound::GroupUpdateTo { recipient, body: data.clone().into(), timestamp: timestamp as u64, outside });
         }
         self.enqueue(Outbound::Send { conversation: conversation.clone(), body: data.into(), timestamp: timestamp as u64, message: None });
+        // The send needed presage's list of members.
+        if chat.is_some_and(|c| c.data_deleted()) {
+            self.enqueue(Outbound::ForgetGroup { key });
+        }
         Ok(())
     }
 
@@ -2503,7 +2593,8 @@ impl Actor {
 
     /// A group change (ours or someone else's): notices for what changed,
     /// the new timer, and whether we're still in the group.
-    async fn apply_group_change(self: &Rc<Self>, key: [u8; 32], change: &[u8], at: i64) {
+    /// `delete`: who's to have the group's messages deleted on their devices.
+    async fn apply_group_change(self: &Rc<Self>, key: [u8; 32], change: &[u8], at: i64, delete: Option<&mapping::DeleteRequest>) {
         use presage::libsignal_service::groups_v2::GroupOperations;
         use prost::Message as _;
         let operations = GroupOperations::new(GroupSecretParams::derive_from_master_key(GroupMasterKey::new(key)));
@@ -2514,10 +2605,19 @@ impl Actor {
         };
         let conversation = ConversationId::group(&key);
         let pni = self.manager().map(|m| m.registration_data().service_ids.pni().service_id_string());
-        let summary = {
+        let chat = self.db.conversation(&conversation).await.ok().flatten();
+        let stored = self.store.group(key).await.ok().flatten();
+        let known = stored.as_ref().map(|g| g.revision);
+        // A removal from before we were added back, come late: one that asks
+        // for the messages to be deleted is sent again for a day.
+        let back = stored.is_some_and(|group| mapping::added_back(&group, &self.self_aci(), changes.version.saturating_add(1)));
+        let mut summary = {
             let _lock = self.group_state_lock(&conversation).await;
             let before = self.stored_group_state(&conversation).await;
-            let summary = mapping::summarize_group_change(&changes, &self.self_aci(), pni.as_deref(), &before);
+            let mut summary = mapping::summarize_group_change(&changes, &self.self_aci(), pni.as_deref(), &before);
+            if let Some(delete) = delete {
+                mapping::mark_delete_data(&mut summary, &changes, &self.self_aci(), delete);
+            }
             let mut state = before.clone();
             mapping::apply_to_group_state(&summary, &mut state);
             if state != before {
@@ -2528,11 +2628,35 @@ impl Actor {
             }
             summary
         };
+        // A group not here yet is one whose history is still being imported,
+        // which must know that it's deleted.
+        let member = chat.as_ref().is_none_or(|c| !c.left && !c.invited());
+        let ended = chat.as_ref().is_some_and(|c| c.ended);
+        let deletes = mapping::deletes_group_data(&summary, changes.version, known, member, ended);
+        if deletes {
+            if chat.is_none() {
+                let update = ConversationUpdate { kind: Some(ConversationKind::Group), ..Default::default() };
+                if let Err(error) = self.db.upsert_conversation(&conversation, update).await {
+                    warn!(%error, "failed to keep a group an admin deleted");
+                }
+            }
+            // Noted before we're out of it or it has ended, which would keep
+            // the messages if the app quit before they went.
+            let because = if summary.ended { signal_store::GroupGone::Ended } else { signal_store::GroupGone::Left };
+            let notices = (at..).zip(summary.notices.iter().cloned()).collect();
+            if let Err(error) = self.db.begin_group_deletion(&conversation, because, notices).await {
+                warn!(%error, "failed to note that a group's messages are to go");
+            }
+        } else if !chat.as_ref().is_some_and(|c| c.data_deleted()) {
+            // Nothing goes, so the notice doesn't say it did.
+            mapping::keeps_group_data(&mut summary);
+        }
         match summary.membership {
             Some(mapping::MembershipChange::Joined | mapping::MembershipChange::Invited { .. }) => {
                 let _ = self.db.set_left(&conversation, false).await;
             }
             // Turned down, or our invitation's gone: no longer in it at all.
+            Some(mapping::MembershipChange::Out) if back => {}
             Some(mapping::MembershipChange::Out) => {
                 let _ = self.db.set_left(&conversation, true).await;
             }
@@ -2562,8 +2686,10 @@ impl Actor {
             }
         }
         if summary.left {
-            let _ = self.db.set_left(&conversation, true).await;
-            let _ = self.db.set_can_edit_info(&conversation, false).await;
+            if !back {
+                let _ = self.db.set_left(&conversation, true).await;
+                let _ = self.db.set_can_edit_info(&conversation, false).await;
+            }
         } else if summary.notices.iter().any(|n| {
             matches!(n, signal_store::Notice::Group { change: signal_store::GroupNotice::Added { member: None }, .. })
         }) {
@@ -2582,13 +2708,186 @@ impl Actor {
                 }
             });
         }
+        // Before the notice of what happened, which stays (Desktop deletes
+        // what was received before it).
+        let deleted = deletes && self.delete_group_data(&conversation, key, delete.is_some_and(|d| d.sending)).await;
+        // Desktop tells of being removed, or of a group ending, when that's
+        // all that changed (`shouldNotify`, commit 100b0cd7).
+        let tells = summary.notices.len() == 1 && !(summary.left && back) && changes.editor.service_id_string() != self.self_aci();
         // One notice per change, a millisecond apart (notices dedupe by time).
         for (ix, notice) in summary.notices.into_iter().enumerate() {
-            self.notice(&conversation, at + ix as i64, notice).await;
+            let gone = matches!(
+                notice,
+                signal_store::Notice::Group {
+                    by: Some(_),
+                    change: signal_store::GroupNotice::Removed { member: None, .. } | signal_store::GroupNotice::Ended { .. },
+                }
+            );
+            if let Some(message_id) = self.notice(&conversation, at + ix as i64, notice).await
+                && gone
+                && tells
+            {
+                self.emit(Event::GroupGone { conversation: conversation.clone(), message_id });
+            }
+        }
+        if deleted {
+            self.delete_group_files(&conversation).await;
         }
         self.titled.borrow_mut().remove(&conversation);
         self.ensure_title(&conversation).await;
         self.emit(Event::ConversationsChanged);
+    }
+
+    /// A message at `revision` came to a group an admin removed us from with
+    /// its messages: if presage's copy, fetched again for it, has us as a
+    /// member, we were added back and the change that says so never came.
+    /// Without this, everything sent there since would be dropped.
+    async fn note_added_back(self: &Rc<Self>, key: [u8; 32], revision: u32) {
+        use presage::store::ContentsStore as _;
+        let conversation = ConversationId::group(&key);
+        // One that ended has ended for good.
+        if !self.db.conversation(&conversation).await.ok().flatten().is_some_and(|c| c.data_deleted() && !c.ended) {
+            return;
+        }
+        let Some(group) = self.store.group(key).await.ok().flatten() else { return };
+        if !mapping::added_back(&group, &self.self_aci(), revision) {
+            return;
+        }
+        info!("in a group again that we'd been removed from");
+        if let Err(error) = self.db.set_left(&conversation, false).await {
+            return warn!(%error, "failed to note that we're in a group again");
+        }
+        self.titled.borrow_mut().remove(&conversation);
+        self.ensure_title(&conversation).await;
+        self.emit(Event::ConversationsChanged);
+        tokio::task::spawn_local(self.clone().refresh_group(conversation));
+    }
+
+    /// Deletes a group's messages and everything else kept of it but its
+    /// name and who had it deleted (Desktop's `destroyMessages` with
+    /// `super-remove`). Nothing is synced: our other devices get the change
+    /// themselves. `sending`: the change is ours and still goes to the
+    /// members, so presage's list of them waits for [`Outbound::ForgetGroup`].
+    /// Whether it went; its notices and [`Self::delete_group_files`] follow.
+    async fn delete_group_data(self: &Rc<Self>, conversation: &ConversationId, key: [u8; 32], sending: bool) -> bool {
+        {
+            let _lock = self.group_state_lock(conversation).await;
+            // Tried again at the next start (`finish_group_deletions`).
+            if let Err(error) = self.db.delete_group_data(conversation).await {
+                self.error("failed to delete a group's messages", error);
+                return false;
+            }
+        }
+        info!("deleted a group's messages: an admin asked for it");
+        if let Some(photo) = self.db.conversation(conversation).await.ok().flatten().and_then(|c| c.avatar_path) {
+            let _ = std::fs::remove_file(photo);
+            if let Err(error) = self.db.set_avatar(conversation, None).await {
+                warn!(%error, "failed to forget a deleted group's photo");
+            }
+        }
+        self.forget_withheld_photo(conversation).await;
+        if let Err(error) = self.db.edit_chat_colors(signal_store::ChatColorEdit::Chat(conversation.clone(), None)).await {
+            warn!(%error, "failed to forget a deleted group's color");
+        }
+        if let Err(error) = self.set_story_hidden(conversation, false).await {
+            warn!(%error, "failed to show a deleted group's stories again");
+        }
+        if !sending {
+            self.forget_group(key).await;
+        }
+        self.emit(Event::ConversationCleared(conversation.clone()));
+        self.emit(Event::StoriesChanged);
+        self.emit(Event::PinsChanged(conversation.clone()));
+        true
+    }
+
+    /// Deletes the files a deleted group's messages had, which the store kept
+    /// a list of: the deletion's last step.
+    async fn delete_group_files(&self, conversation: &ConversationId) {
+        let files = match self.db.deleted_group_files(conversation).await {
+            Ok(files) => files,
+            Err(error) => return warn!(%error, "couldn't tell which of a deleted group's files are unused"),
+        };
+        // A sticker sent there is its pack's own file, which the pack keeps.
+        let stickers = self.config.data_dir.join("stickers");
+        let mut kept = Vec::new();
+        for file in files.into_iter().filter(|file| !std::path::Path::new(file).starts_with(&stickers)) {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    warn!(%error, "couldn't delete a file of a deleted group (trying again at the next start)");
+                    kept.push(file);
+                }
+                _ => {}
+            }
+        }
+        if let Err(error) = self.db.finish_group_deletion(conversation, &kept).await {
+            warn!(%error, "failed to note that a deleted group's files are gone");
+        }
+    }
+
+    /// Finishes deleting the groups the app quit in the middle of, and
+    /// [`Outbound::ForgetGroup`] for those it hadn't got to.
+    async fn finish_group_deletions(self: &Rc<Self>) {
+        use presage::store::ContentsStore as _;
+        for (conversation, left_to_do) in self.db.group_deletions().await.unwrap_or_default() {
+            let Some(key) = conversation.as_group().and_then(|key| <[u8; 32]>::try_from(key).ok()) else { continue };
+            if let Some(because) = left_to_do.because {
+                // Where we stand may not have been saved either.
+                let saved = match because {
+                    signal_store::GroupGone::Ended => {
+                        self.db.upsert_conversation(&conversation, ConversationUpdate { ended: Some(true), ..Default::default() }).await
+                    }
+                    signal_store::GroupGone::Left => self.db.set_left(&conversation, true).await,
+                };
+                if let Err(error) = saved {
+                    warn!(%error, "failed to finish deleting a group's messages");
+                    continue;
+                }
+                if !self.delete_group_data(&conversation, key, false).await {
+                    continue;
+                }
+            }
+            for (at, notice) in left_to_do.notices {
+                self.notice(&conversation, at, notice).await;
+            }
+            self.delete_group_files(&conversation).await;
+        }
+        for conversation in self.db.groups_with_deleted_data().await.unwrap_or_default() {
+            let Some(key) = conversation.as_group().and_then(|key| <[u8; 32]>::try_from(key).ok()) else { continue };
+            if self.store.group(key).await.ok().flatten().is_some_and(|group| !group.members.is_empty()) {
+                self.forget_group(key).await;
+            }
+        }
+    }
+
+    /// Empties presage's copy of a deleted group, keeping its name and
+    /// revision (which tells an old change from a new one), and drops our
+    /// sender key for it.
+    async fn forget_group(&self, key: [u8; 32]) {
+        use presage::store::ContentsStore as _;
+        let conversation = ConversationId::group(&key);
+        let mut store = self.store.clone();
+        if let Err(error) = store.clear_thread(&presage::store::Thread::Group(key)).await {
+            warn!(%error, "failed to clear a deleted group's stored messages");
+        }
+        if let Some(group) = store.group(key).await.ok().flatten() {
+            let emptied = mapping::emptied_group(group);
+            let saved = async {
+                store.save_group(key, emptied).await?;
+                store.mark_group_left(key).await
+            };
+            if let Err(error) = saved.await {
+                warn!(%error, "failed to empty a deleted group");
+            }
+        }
+        for setting in [
+            crate::sender_keys::sender_key_setting(&conversation.0),
+            crate::sender_keys::endorsements_setting(&conversation.0),
+        ] {
+            if let Err(error) = self.db.remove_setting(&setting).await {
+                warn!(%error, "failed to forget a deleted group's sender key");
+            }
+        }
     }
 
     /// Removes messages whose disappearing countdown has run out, sleeping
@@ -3547,6 +3846,10 @@ impl Actor {
     /// (Desktop's `applyNewAvatar` with `forceDownload`).
     async fn apply_group_photo(&self, manager: &SignalManager, key: [u8; 32], fetch: bool, force: bool) -> bool {
         let conversation = ConversationId::group(&key);
+        // Its photo went with its messages.
+        if self.db.conversation(&conversation).await.ok().flatten().is_some_and(|c| c.data_deleted()) {
+            return false;
+        }
         let stored = if fetch { None } else { self.store.group(key).await.ok().flatten().map(|g| g.avatar) };
         let failed_key = format!("{SETTING_GROUP_FETCH_FAILED}{}", conversation.0);
         let path = match stored {
@@ -3562,7 +3865,11 @@ impl Actor {
                 let fetched = async {
                     let group = crate::groups::GroupSession::new(manager, key).await?.fetch().await?;
                     let path = group.avatar.clone();
-                    self.store.save_group(key, group).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    // Deleted while it was fetched: nothing of it comes back.
+                    let _lock = self.group_state_lock(&conversation).await;
+                    if !self.db.is_data_deleted(&conversation).await? {
+                        self.store.save_group(key, group).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    }
                     anyhow::Ok(path)
                 }
                 .await;
@@ -3605,6 +3912,11 @@ impl Actor {
                 return false;
             }
         };
+        // Its messages, and its photo with them, can have been deleted
+        // meanwhile.
+        if self.db.is_data_deleted(&conversation).await.unwrap_or(false) {
+            return false;
+        }
         let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
         let file = self.config.data_dir.join("avatars").join(format!("{name}.{ext}"));
         if let Err(error) = std::fs::write(&file, &bytes) {
@@ -3636,6 +3948,15 @@ impl Actor {
             let stored = self.db.conversation(conversation).await.ok().flatten();
             let left = stored.as_ref().is_some_and(|c| c.left);
             let ended = stored.as_ref().is_some_and(|c| c.ended);
+            // Its members and the rest were deleted: only its name stays.
+            if stored.as_ref().is_some_and(|c| c.data_deleted()) {
+                return Some(ConversationUpdate {
+                    kind: Some(ConversationKind::Group),
+                    title: Some(group.title).filter(|t| !t.trim().is_empty()),
+                    color: Some(signal_store::avatar_color_of_bytes(&id)),
+                    ..Default::default()
+                });
+            }
             // Desktop's `canEditGroupInfo`: never in an ended group.
             let can_edit_info = !left && !ended && mapping::can_edit_group_info(&group, &me);
             let admins: Vec<String> = group
@@ -3655,7 +3976,9 @@ impl Actor {
             let can_label = !left && !ended && mapping::can_set_member_label(&group, &me);
             let can_add_members = !left && !ended && mapping::can_add_group_members(&group, &me);
             let pni = self.manager().map(|m| m.registration_data().service_ids.pni().service_id_string());
-            let stored_state = stored.map(|c| c.group_state).unwrap_or_default();
+            let mut stored_state = stored.map(|c| c.group_state).unwrap_or_default();
+            // We're in it again.
+            stored_state.data_deleted = false;
             let group_state = mapping::group_state_of(&group, key, &me, pni.as_deref(), &stored_state);
             return Some(ConversationUpdate {
                 group_state: Some(group_state),
@@ -4899,6 +5222,14 @@ impl Actor {
         conversation.as_group().is_some() && self.db.conversation(conversation).await.ok().flatten().is_some_and(|c| c.ended)
     }
 
+    /// Whether nothing more goes into a group: it has ended, or an admin
+    /// removed us and had its messages deleted (a message sent before that
+    /// can come after).
+    async fn is_closed(&self, conversation: &ConversationId) -> bool {
+        conversation.as_group().is_some()
+            && self.db.conversation(conversation).await.ok().flatten().is_some_and(|c| c.ended || c.data_deleted())
+    }
+
     async fn is_blocked(&self, conversation: &ConversationId) -> bool {
         self.db.conversation(conversation).await.ok().flatten().is_some_and(|c| c.blocked)
     }
@@ -5213,6 +5544,7 @@ impl Actor {
                     Outbound::PollVote { message, vote_count, attempt } => {
                         self.send_poll_vote(None, message, vote_count, attempt).await;
                     }
+                    Outbound::ForgetGroup { key } => self.forget_group(key).await,
                     _ => {}
                 }
                 continue;
@@ -5234,6 +5566,7 @@ impl Actor {
             match job {
                 Outbound::Send { conversation, body, timestamp, message } => {
                     let only = message.and_then(|id| self.resend_only.borrow_mut().remove(&id));
+                    let kept = group_updates::asks_to_delete(&body);
                     let delivery = self.deliver_to(&mut manager, &conversation, body, timestamp, only.as_deref()).await;
                     match message {
                         Some(id) => {
@@ -5245,6 +5578,10 @@ impl Actor {
                             self.apply_early_for(&manager, None, timestamp as i64).await;
                         }
                         None => {
+                            if kept {
+                                let done = [&delivery.reached[..], &delivery.unregistered[..]].concat();
+                                self.group_update_reached(timestamp, &done).await;
+                            }
                             self.report(&conversation, &delivery);
                             self.untracked_challenge(&delivery).await;
                         }
@@ -5366,15 +5703,24 @@ impl Actor {
                         warn!(%error, what, "failed to send");
                     }
                 }
+                Outbound::ForgetGroup { key } => self.forget_group(key).await,
                 Outbound::GroupUpdateTo { recipient, body, timestamp, outside } => {
                     let Some(to) = ServiceId::parse_from_service_id_string(&recipient) else { continue };
+                    let kept = group_updates::asks_to_delete(&body);
                     let sent = if outside {
                         manager.send_message_without_profile_key(to, body, timestamp).await
                     } else {
                         manager.send_message(to, body, timestamp).await
                     };
-                    if let Err(error) = sent {
-                        warn!(%error, "failed to send a group update to someone outside the group");
+                    match sent {
+                        Err(error) => {
+                            warn!(%error, "failed to send a group update to someone outside the group");
+                            if kept && SendFailure::from(error).unregistered {
+                                self.group_update_reached(timestamp, &[recipient]).await;
+                            }
+                        }
+                        Ok(_) if kept => self.group_update_reached(timestamp, &[recipient]).await,
+                        Ok(_) => {}
                     }
                 }
             }

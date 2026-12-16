@@ -101,7 +101,8 @@ Changes:
   view-once message's `VIEW_ONCE_VIDEO`) and fills in 0 only when it's
   unset. Upstream always wrote 0 over it.
 - `src/manager/registered.rs`, `src/manager/confirmation.rs`: the device's
-  capabilities include `replyPrivately`, as Desktop's since commit 0a01c0b.
+  capabilities include `replyPrivately`, as Desktop's since commit 0a01c0b,
+  and `adminRemoveAndDelete` (f53f1eb3).
 - `src/manager/registered.rs`: `Manager::send_message_without_profile_key`
   sends a group update to someone outside the group without our profile key
   (Desktop commit fc51588a). `send_message` behaves as before.
@@ -226,7 +227,11 @@ this revision on 2026-11-05. Changes:
   Desktop's (commit 1e2167c): our other devices can't view it.
 - `src/push_service/linking.rs`, `src/websocket/account.rs`: the
   `replyPrivately` capability (Desktop commit 0a01c0b), advertised when
-  linking and read from other people's profiles.
+  linking and read from other people's profiles; and
+  `adminRemoveAndDelete` (f53f1eb3), likewise.
+- `protobuf/SignalService.proto`, `protobuf/Groups.proto`:
+  `GroupContextV2.deleteData` and `TerminateGroupAction.clearMembership`,
+  as in Desktop since commit f53f1eb3.
 - `src/receiver.rs`, `src/models.rs`: `retrieve_contacts` returns errors
   where upstream panics, which ended the app's receive loop: a contacts
   file whose download breaks off, that doesn't decrypt or whose key isn't

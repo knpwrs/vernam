@@ -1,8 +1,36 @@
 //! What timeline notices say, in Signal Desktop's words: shared by the GUI
 //! and the terminal app.
 
-use signal_store::{GroupNotice, Notice};
+use signal_store::{AppDb, Conversation, GroupNotice, Notice};
 
+/// Whose names a group's timeline needs: its members', who invited us, and,
+/// once its messages and members were deleted, those in the notices left.
+pub async fn people_to_name(db: &AppDb, chat: &Conversation) -> Vec<String> {
+    let mut people = chat.members.clone();
+    people.extend(chat.inviter().map(str::to_owned));
+    if chat.data_deleted() {
+        let named = std::cell::RefCell::new(people);
+        for notice in db.messages(&chat.id, None, 50).await.unwrap_or_default().iter().filter_map(|m| m.notice.as_ref()) {
+            notice_text(notice, |sid| {
+                named.borrow_mut().push(sid.to_owned());
+                String::new()
+            });
+        }
+        people = named.into_inner();
+    }
+    people
+}
+
+/// [`notice_text`] for a chat we're an admin of or not (`admin`): Desktop
+/// tells only admins that another admin deleted the messages of someone they
+/// removed (`renderChange`, `ts/groupChange.std.ts`).
+pub fn chat_notice_text(notice: &Notice, admin: bool, name: impl Fn(&str) -> String) -> String {
+    if !admin && let Notice::Group { by: Some(by), change: GroupNotice::Removed { member: Some(member), delete_data: true } } = notice {
+        let change = GroupNotice::Removed { member: Some(member.clone()), delete_data: false };
+        return notice_text(&Notice::Group { by: Some(by.clone()), change }, name);
+    }
+    notice_text(notice, name)
+}
 
 /// `name(sid)` gives a person's display name (`sid` is never `None`).
 pub fn notice_text(notice: &Notice, name: impl Fn(&str) -> String) -> String {
@@ -141,11 +169,17 @@ fn group_text(by: Option<&str>, change: &GroupNotice, name: impl Fn(&str) -> Str
         GroupNotice::Added { member: Some(m) } if by.is_none() => format!("You added {}.", name(m)),
         GroupNotice::Added { member: Some(m) } if by == Some(m.as_str()) => format!("{} joined the group.", name(m)),
         GroupNotice::Added { member: Some(m) } => format!("{} added {}.", actor(), name(m)),
-        GroupNotice::Removed { member: None } if by.is_none() => "You left the group.".into(),
-        GroupNotice::Removed { member: None } => format!("{} removed you.", actor()),
-        GroupNotice::Removed { member: Some(m) } if by == Some(m.as_str()) => format!("{} left the group.", name(m)),
-        GroupNotice::Removed { member: Some(m) } if by.is_none() => format!("You removed {}.", name(m)),
-        GroupNotice::Removed { member: Some(m) } => format!("{} removed {}.", actor(), name(m)),
+        GroupNotice::Removed { member: None, .. } if by.is_none() => "You left the group.".into(),
+        GroupNotice::Removed { member: None, delete_data: true } => {
+            format!("{} removed you and deleted the group messages on your device.", actor())
+        }
+        GroupNotice::Removed { member: None, .. } => format!("{} removed you.", actor()),
+        GroupNotice::Removed { member: Some(m), .. } if by == Some(m.as_str()) => format!("{} left the group.", name(m)),
+        GroupNotice::Removed { member: Some(m), delete_data: true } => {
+            format!("{} removed {} and deleted the group messages on their device.", actor(), name(m))
+        }
+        GroupNotice::Removed { member: Some(m), .. } if by.is_none() => format!("You removed {}.", name(m)),
+        GroupNotice::Removed { member: Some(m), .. } => format!("{} removed {}.", actor(), name(m)),
         GroupNotice::Admin { member: None, admin: true } => format!("{} made you an admin.", actor()),
         GroupNotice::Admin { member: None, admin: false } => format!("{} revoked your admin privileges.", actor()),
         GroupNotice::Admin { member: Some(m), admin: true } => format!("{} made {} an admin.", actor(), name(m)),
@@ -165,7 +199,8 @@ fn group_text(by: Option<&str>, change: &GroupNotice, name: impl Fn(&str) -> Str
             format!("{} changed the group settings to allow all members to send messages.", actor())
         }
         // Desktop's `GroupV2--terminated--you` and `--other`, without a period.
-        GroupNotice::Ended => format!("{} ended the group", actor()),
+        GroupNotice::Ended { delete_data: true } => format!("{} ended the group and deleted the group messages.", actor()),
+        GroupNotice::Ended { .. } => format!("{} ended the group", actor()),
         _ => membership_text(by, change, name),
     }
 }
@@ -291,6 +326,21 @@ mod tests {
         notice_text(&notice, |sid| if sid == "a" { "Alice".into() } else { "Bob".into() })
     }
 
+    #[tokio::test]
+    async fn a_deleted_groups_notice_names_who_did_it() {
+        let db = AppDb::open_in_memory().await.unwrap();
+        let group = signal_store::ConversationId::group(&[1; 32]);
+        let update = signal_store::ConversationUpdate { members: Some(vec!["alice".into(), "bob".into()]), ..Default::default() };
+        db.upsert_conversation(&group, update).await.unwrap();
+        let people = async || people_to_name(&db, &db.conversation(&group).await.unwrap().unwrap()).await;
+        assert_eq!(people().await, ["alice", "bob"]);
+        db.set_left(&group, true).await.unwrap();
+        db.delete_group_data(&group).await.unwrap();
+        let notice = Notice::Group { by: Some("alice".into()), change: GroupNotice::Removed { member: None, delete_data: true } };
+        db.insert_notice(&group, 1, &notice).await.unwrap();
+        assert_eq!(people().await, ["alice"]);
+    }
+
     #[test]
     fn notices_read_like_desktop() {
         let by = |s: &str| Some(s.to_owned());
@@ -325,11 +375,22 @@ mod tests {
             text(group(by("a"), GroupNotice::Title { title: "Hikers".into() })),
             "Alice changed the group name to \"Hikers\"."
         );
-        assert_eq!(text(group(by("b"), GroupNotice::Removed { member: by("b") })), "Bob left the group.");
-        assert_eq!(text(group(None, GroupNotice::Ended)), "You ended the group");
-        assert_eq!(text(group(by("a"), GroupNotice::Ended)), "Alice ended the group");
-        assert_eq!(text(group(None, GroupNotice::Removed { member: None })), "You left the group.");
-        assert_eq!(text(group(by("a"), GroupNotice::Removed { member: None })), "Alice removed you.");
+        assert_eq!(text(group(by("b"), GroupNotice::Removed { member: by("b"), delete_data: false })), "Bob left the group.");
+        assert_eq!(text(group(None, GroupNotice::Ended { delete_data: false })), "You ended the group");
+        assert_eq!(text(group(by("a"), GroupNotice::Ended { delete_data: false })), "Alice ended the group");
+        assert_eq!(text(group(None, GroupNotice::Removed { member: None, delete_data: false })), "You left the group.");
+        assert_eq!(text(group(by("a"), GroupNotice::Removed { member: None, delete_data: false })), "Alice removed you.");
+        let gone = |by: Option<String>, member| text(group(by, GroupNotice::Removed { member, delete_data: true }));
+        assert_eq!(gone(by("a"), None), "Alice removed you and deleted the group messages on your device.");
+        assert_eq!(gone(None, by("b")), "You removed Bob and deleted the group messages on their device.");
+        assert_eq!(gone(by("a"), by("b")), "Alice removed Bob and deleted the group messages on their device.");
+        // Only an admin hears of another admin deleting someone else's.
+        let seen = |notice: Notice, admin| chat_notice_text(&notice, admin, |sid| if sid == "a" { "Alice".into() } else { "Bob".into() });
+        let removed = || group(by("a"), GroupNotice::Removed { member: by("b"), delete_data: true });
+        assert_eq!(seen(removed(), false), "Alice removed Bob.");
+        assert_eq!(seen(removed(), true), "Alice removed Bob and deleted the group messages on their device.");
+        assert_eq!(text(group(None, GroupNotice::Ended { delete_data: true })), "You ended the group and deleted the group messages.");
+        assert_eq!(text(group(by("a"), GroupNotice::Ended { delete_data: true })), "Alice ended the group and deleted the group messages.");
         assert_eq!(text(group(None, GroupNotice::Added { member: by("b") })), "You added Bob.");
         assert_eq!(text(group(by("a"), GroupNotice::Admin { member: by("b"), admin: true })), "Alice made Bob an admin.");
         use signal_store::MessageRequestEvent as E;

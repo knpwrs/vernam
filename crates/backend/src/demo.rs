@@ -954,6 +954,7 @@ const DEMO_REMOTE_CONFIG: &[(&str, &str)] = &[
     ("desktop.stickerPackHiding.prod", "8.30.0"),
     ("desktop.groupMemberLabels.edit.prod", "8.30.0"),
     ("desktop.groupTerminate.send.prod", "8.30.0"),
+    ("desktop.groupSuperRemove.send.prod", "8.30.0"),
     ("desktop.keyTransparency.prod", "8.30.0"),
     ("desktop.shareContact.prod", "8.30.0"),
     ("desktop.privateReply.send.prod", "8.30.0"),
@@ -1825,7 +1826,7 @@ pub(crate) async fn run(
                 }
                 let _ = events.unbounded_send(Event::ConversationsChanged);
             }
-            Command::EndGroup { conversation } => {
+            Command::EndGroup { conversation, delete_data } => {
                 let update = ConversationUpdate {
                     ended: Some(true),
                     can_edit_info: Some(false),
@@ -1834,7 +1835,12 @@ pub(crate) async fn run(
                     ..Default::default()
                 };
                 let _ = db.upsert_conversation(&conversation, update).await;
-                let notice = signal_store::Notice::Group { by: None, change: signal_store::GroupNotice::Ended };
+                let notice = signal_store::Notice::Group { by: None, change: signal_store::GroupNotice::Ended { delete_data } };
+                if delete_data {
+                    let _ = db.delete_group_data(&conversation).await;
+                    let _ = db.finish_group_deletion(&conversation, &[]).await;
+                    emit(Event::ConversationCleared(conversation.clone()));
+                }
                 if let Ok(Some(id)) = db.insert_notice(&conversation, now(), &notice).await {
                     emit(Event::MessageChanged { conversation: conversation.clone(), message_id: id });
                 }
@@ -1842,7 +1848,7 @@ pub(crate) async fn run(
             }
             Command::LeaveGroup { conversation } => {
                 let _ = db.set_left(&conversation, true).await;
-                let notice = signal_store::Notice::Group { by: None, change: signal_store::GroupNotice::Removed { member: None } };
+                let notice = signal_store::Notice::Group { by: None, change: signal_store::GroupNotice::Removed { member: None, delete_data: false } };
                 if let Ok(Some(id)) = db.insert_notice(&conversation, now(), &notice).await {
                     emit(Event::MessageChanged { conversation: conversation.clone(), message_id: id });
                 }
@@ -2666,6 +2672,9 @@ async fn seed_profiles(db: &AppDb, data_dir: &Path) -> signal_store::Result<()> 
         };
         db.save_fetched_profile(aci(id), &profile, at).await?;
         db.set_setting(&format!("{}{}", crate::SETTING_REPLY_PRIVATELY, aci(id)), "1").await?;
+        // Everyone but Leo, so the dialog naming who can't shows.
+        let deletes = if id == LEO { "0" } else { "1" };
+        db.set_setting(&format!("{}{}", crate::SETTING_REMOVE_AND_DELETE, aci(id)), deletes).await?;
     }
     db.replace_usernames(&[(aci(MAYA).into(), "maya.42".into())]).await?;
     // The stranger's request: a profile with Maya's name, not in our
@@ -2828,7 +2837,7 @@ async fn demo_answer_message_request(
                     notices.push(crate::demo_groups::decline_invite(db, conversation).await);
                 } else {
                     let _ = db.set_left(conversation, true).await;
-                    notices.push(Notice::Group { by: None, change: GroupNotice::Removed { member: None } });
+                    notices.push(Notice::Group { by: None, change: GroupNotice::Removed { member: None, delete_data: false } });
                 }
             }
         }
