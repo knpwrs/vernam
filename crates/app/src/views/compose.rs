@@ -423,13 +423,11 @@ impl Compose {
         cx.notify();
     }
 
-    /// A picked person's name, and the first name a pill shows (Desktop's
-    /// `systemGivenName ?? firstName`, else the title; here the profile's
-    /// given name, else the title).
+    /// A picked person's name, and the short name a pill shows
+    /// ([`short_name`]).
     fn member_names(&self, sid: &str) -> (String, String) {
         if let Some(c) = self.candidates.iter().map(|c| &c.contact).find(|c| c.service_id == sid) {
-            let first = if c.profile_given.trim().is_empty() { c.title.clone() } else { c.profile_given.clone() };
-            return (c.title.clone(), first);
+            return (c.title.clone(), short_name(c));
         }
         let title = self.group.as_ref().and_then(|g| g.found_names.get(sid).cloned()).unwrap_or_else(|| "Unknown".into());
         (title.clone(), title)
@@ -1778,9 +1776,35 @@ impl Compose {
     }
 }
 
+/// What a picked person's pill calls them (Desktop's `titleShortNoDefault`,
+/// `getTitleNoDefault` with `isShort`, commit bcae2972): the nickname we
+/// gave them, the name in our address book, then their profile's. The
+/// address book's given name isn't kept here, so it's the first word of
+/// their title, which is their address-book name.
+fn short_name(contact: &signal_store::ComposeContact) -> String {
+    let given = |name: &str| Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+    let first = || crate::views::message_request::first_name(&contact.title).to_owned();
+    given(&contact.nickname_given)
+        .or_else(|| given(&contact.nickname_family))
+        .or_else(|| contact.system_contact.then(first))
+        .or_else(|| given(&contact.profile_given))
+        .unwrap_or_else(|| contact.title.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pills_use_our_name_for_someone_before_theirs() {
+        let contact = signal_store::ComposeContact { title: "Maya Chen".into(), profile_given: "M.".into(), ..Default::default() };
+        assert_eq!(short_name(&contact), "M.");
+        let known = signal_store::ComposeContact { system_contact: true, ..contact.clone() };
+        assert_eq!(short_name(&known), "Maya");
+        let nicknamed = signal_store::ComposeContact { nickname_given: "May".into(), title: "May C".into(), ..known };
+        assert_eq!(short_name(&nicknamed), "May");
+        assert_eq!(short_name(&signal_store::ComposeContact { profile_given: String::new(), ..contact }), "Maya Chen");
+    }
 
     #[test]
     fn usernames_are_spotted_as_desktop_spots_them() {
