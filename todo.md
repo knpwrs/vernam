@@ -30,6 +30,8 @@ made-up config; the fetch hasn't been run against Signal's server.
 | `retireAccessKeyGroupSend` | Group sends with group send endorsements instead of access keys. | Retired in Desktop 8.40 (commit 23121cc), always on. Here too: group messages go with a sender key and a `Group-Send-Token`, and one by one without endorsements. See "Sender keys" below. |
 | `sendMessageViaLibsignal` | Sending through libsignal's network stack. | Not applicable. |
 | `keyTransparency` | Key transparency checks in safety numbers. | Follows `desktop.keyTransparency.prod`. See "Key transparency" below. |
+| `profilesV2`, `profilesV2.migration` | Reading and writing profiles through libsignal's gRPC chat service instead of the REST endpoints (Desktop commits dacb38e, 2d092db, 1506797 and 71bb679). | Not done: presage's websocket has no gRPC path. Profiles keep going through REST, which Desktop also uses while the flag is off. |
+| `rotateDevicePassword` | Changing the linked device's password every week (Desktop commit d367ef6). | Not done: it needs `changeDevicePassword` from libsignal 0.109.3, and the new password saved in presage's registration data before the old one stops working. |
 | `disappearingCalls` | Call notices follow the chat's disappearing timer. | Done, always on: a call's notice takes the chat's timer and counts down once it's seen and the call is over (`signal_store::call_history`). |
 | `remoteMute.send` | Muting someone in a group call. | Done, always on (`Command::RemoteMute`). |
 | `calling.smartFlushing` | The value of WebRTC's `WebRTC-Audio-NetEqSmartFlushing` field trial (Desktop commit f3b7a60), not a version flag. | Follows the config when a call manager starts (`signal_calls::field_trials`), on top of the field trials RingRTC's Desktop wrapper always sets, which we now set too. Unit tested; not tried in a real call. |
@@ -118,6 +120,20 @@ end to end has only been exercised by libsignal's own tests. Not done:
 - **Closing the screen:** the running check stops when the dialog's
   `on_close` fires. Whether Escape fires it wasn't checked. Either way the
   result is dropped the next time the screen opens.
+
+## libsignal 0.109
+
+Vernam is on libsignal 0.108.8, and Signal Desktop 8.41.0-alpha.1 on
+0.109.3. Nothing here needs the bump yet, but two things in it matter:
+
+- It trusts Ed25519 (to 2036-06-16) and ML-DSA-87 (to 2036-12-04) server
+  roots, with flags to stop trusting the old RSA one.
+  `vendor/libsignal-service/certs/production-root-ca.pem` has only the RSA
+  one, valid to 2032-01-24. rustls with ring, which presage connects with,
+  can't check ML-DSA signatures. Desktop's own `certificateAuthority` is
+  still RSA only.
+- It checks the `type` of a backup credential it receives; `backup_media.rs`
+  doesn't.
 
 ## Attachments in transferred history
 
