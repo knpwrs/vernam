@@ -1166,6 +1166,14 @@ pub fn wire_styles(body: &str, spans: &[StyleSpan]) -> Vec<WireStyle> {
         .collect()
 }
 
+/// An attachment's name without characters that change the direction of
+/// text, which can make `exe.gpj` read as `jpg.exe` (Desktop's
+/// `replaceUnicodeV2`, `ts/util/Attachment.std.ts`, commit 963df6f8).
+pub(crate) fn safe_file_name(name: &str) -> String {
+    let overrides = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}');
+    name.replace(overrides, "\u{fffd}")
+}
+
 pub fn attachment_meta(p: &AttachmentPointer) -> AttachmentMeta {
     AttachmentMeta {
         content_type: p
@@ -1173,7 +1181,7 @@ pub fn attachment_meta(p: &AttachmentPointer) -> AttachmentMeta {
             .clone()
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "application/octet-stream".into()),
-        file_name: p.file_name.clone(),
+        file_name: p.file_name.as_deref().map(safe_file_name),
         size: p.size.unwrap_or(0).into(),
         width: p.width.filter(|w| *w > 0),
         height: p.height.filter(|h| *h > 0),
@@ -1474,7 +1482,7 @@ fn map_data_message(dm: &DataMessage, origin: Origin, ts: i64, ctx: &MapContext)
             thumbnail: None,
             attachment: q.attachments.first().map(|a| signal_store::QuotedAttachment {
                 content_type: a.content_type.clone().unwrap_or_default(),
-                file_name: a.file_name.clone(),
+                file_name: a.file_name.as_deref().map(safe_file_name),
                 ..Default::default()
             }),
             story: false,

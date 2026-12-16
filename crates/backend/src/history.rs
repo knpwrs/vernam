@@ -1047,7 +1047,7 @@ async fn import_item(
                             let flag = a.thumbnail.as_ref().map(|t| t.flag.enum_value_or_default());
                             signal_store::QuotedAttachment {
                                 content_type: a.contentType.clone().unwrap_or_default(),
-                                file_name: a.fileName.clone(),
+                                file_name: a.fileName.as_deref().map(crate::mapping::safe_file_name),
                                 voice: flag == Some(Flag::VOICE_MESSAGE),
                                 gif: flag == Some(Flag::GIF),
                                 view_once: false,
@@ -1406,7 +1406,7 @@ fn attachment(pointer: &proto::FilePointer) -> AttachmentMeta {
     let locator = pointer.locatorInfo.as_ref();
     AttachmentMeta {
         content_type: pointer.contentType.clone().unwrap_or_else(|| "application/octet-stream".into()),
-        file_name: pointer.fileName.clone(),
+        file_name: pointer.fileName.as_deref().map(crate::mapping::safe_file_name),
         size: locator.map_or(0, |l| u64::from(l.size)),
         width: pointer.width,
         height: pointer.height,

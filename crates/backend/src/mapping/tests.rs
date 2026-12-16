@@ -1854,6 +1854,13 @@ fn stickers_with_a_bad_pack_are_dropped() {
 }
 
 #[test]
+fn attachment_names_lose_direction_overrides() {
+    let pointer = AttachmentPointer { file_name: Some("photo\u{202e}gpj.exe\u{61c}".into()), ..Default::default() };
+    assert_eq!(attachment_meta(&pointer).file_name.as_deref(), Some("photo\u{fffd}gpj.exe\u{fffd}"));
+    assert_eq!(safe_file_name("שלום.pdf"), "שלום.pdf", "text that reads right to left is left alone");
+}
+
+#[test]
 fn stickers_name_their_pack_and_syncs_install_packs() {
     let sticker = data_message::Sticker {
         pack_id: Some(vec![1; 16]),
