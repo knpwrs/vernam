@@ -250,19 +250,11 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
     }
     if let Some(content) = &message.content {
         content_rows(laid, message, content, text_width, cx);
-        reaction_row(laid, message);
+        reaction_row(laid, &message.reactions);
         return;
     }
     if let Some(quote) = &message.quote {
-        let who = if quote.author.is_none() { "You".to_owned() } else { quote.author_name.clone() };
-        let text = quote.text.lines().next().unwrap_or_default();
-        let line = truncate(&format!("▎ {who}: {text}"), text_width);
-        let row = |line: String| Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)]));
-        laid.rows.push(row(line));
-        let group_unknown = quote.private_reply.as_ref().is_some_and(|reply| reply.group.is_none());
-        if let Some(missing) = signal_backend::message_actions::quote_missing(quote, group_unknown) {
-            laid.rows.push(row(truncate(&format!("▎ {missing}"), text_width)));
-        }
+        quote_rows(laid, quote, text_width);
     }
     for (index, attachment) in message.attachments.iter().enumerate() {
         attachment_rows(laid, message.id, index, attachment, text_width, cx);
@@ -288,22 +280,82 @@ fn body(laid: &mut Laid, message: &Message, width: u16, cx: &Context) {
         let line = truncate(&format!("🔗 {title}"), text_width);
         laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::styled(line, dim)])));
     }
-    reaction_row(laid, message);
+    reaction_row(laid, &message.reactions);
 }
 
-/// The reactions under a message, if it has any.
-fn reaction_row(laid: &mut Laid, message: &Message) {
-    if !message.reactions.is_empty() {
+/// The most lines of a quote's text shown, as the GUI's `line_clamp(3)`.
+const QUOTE_LINES: usize = 3;
+
+/// A quote over a message, every row behind a bar so it reads apart from
+/// the message's own text: who wrote it and up to three lines of what they
+/// wrote, its whitespace collapsed (the GUI's `render_quote`). With no text
+/// it says what the quoted attachment is ("Photo", "Voice Message"), as
+/// the GUI does.
+fn quote_rows(laid: &mut Laid, quote: &signal_store::Quote, width: u16) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let who = if quote.author.is_none() { "You".to_owned() } else { quote.author_name.clone() };
+    let text = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label = quote.attachment.as_ref().map(|a| a.label()).filter(|_| text.is_empty());
+    let mut spans = vec![(format!("{who}: "), dim.add_modifier(Modifier::BOLD))];
+    match label {
+        Some(label) => spans.push((label, dim.add_modifier(Modifier::ITALIC))),
+        None => spans.push((text, dim)),
+    }
+    let bar = |mut line: Vec<Span<'static>>| {
+        line.splice(0..0, [Span::raw(" ".repeat(INDENT.into())), Span::styled("▎ ", dim)]);
+        Row::Text(Line::from(line))
+    };
+    let inner = width.saturating_sub(2);
+    let mut lines = wrap(&spans, inner);
+    if lines.len() > QUOTE_LINES {
+        lines.truncate(QUOTE_LINES);
+        // The last line shown ends in an ellipsis, in the style it ends in.
+        let last = lines.last_mut().expect("three lines");
+        let style = last.last().map_or(dim, |(_, style)| *style);
+        let mut graphemes: Vec<(&str, Style)> = last.iter().flat_map(|(s, style)| s.graphemes(true).map(move |g| (g, *style))).collect();
+        let fits = |graphemes: &[(&str, Style)]| graphemes.iter().map(|(g, _)| g.width()).sum::<usize>() < usize::from(inner);
+        while !graphemes.is_empty() && (!fits(&graphemes) || graphemes.last().is_some_and(|(g, _)| g.trim().is_empty())) {
+            graphemes.pop();
+        }
+        let mut cut: Vec<(String, Style)> = graphemes.into_iter().map(|(g, style)| (g.to_owned(), style)).collect();
+        cut.push(("…".to_owned(), style));
+        *last = cut;
+    }
+    for line in lines {
+        laid.rows.push(bar(line.into_iter().map(|(g, style)| Span::styled(g, style)).collect()));
+    }
+    let group_unknown = quote.private_reply.as_ref().is_some_and(|reply| reply.group.is_none());
+    if let Some(missing) = signal_backend::message_actions::quote_missing(quote, group_unknown) {
+        laid.rows.push(bar(vec![Span::styled(truncate(missing, inner), dim)]));
+    }
+}
+
+/// A reaction pill's background: set apart from the text over it, and
+/// from a found or selected message's background.
+const REACTION: Color = Color::Indexed(236);
+
+/// The reactions under a message, if it has any, each in a pill as the
+/// GUI's are, so they don't read as a line of the message or the next.
+fn reaction_row(laid: &mut Laid, reactions: &[signal_store::Reaction]) {
+    if !reactions.is_empty() {
         // Each emoji once, with how many chose it, in first-chosen order.
         let mut counts: Vec<(&str, usize)> = Vec::new();
-        for reaction in &message.reactions {
+        for reaction in reactions {
             match counts.iter_mut().find(|(emoji, _)| *emoji == reaction.emoji) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((&reaction.emoji, 1)),
             }
         }
-        let text: Vec<String> = counts.iter().map(|(emoji, n)| if *n > 1 { format!("{emoji} {n}") } else { (*emoji).to_owned() }).collect();
-        laid.rows.push(Row::Text(Line::from(vec![Span::raw(" ".repeat(INDENT.into())), Span::raw(text.join("  "))])));
+        let pill = Style::default().bg(REACTION);
+        let mut spans = vec![Span::raw(" ".repeat(INDENT.into()))];
+        for (ix, (emoji, n)) in counts.iter().enumerate() {
+            if ix > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let text = if *n > 1 { format!(" {emoji} {n} ") } else { format!(" {emoji} ") };
+            spans.push(Span::styled(text, pill));
+        }
+        laid.rows.push(Row::Text(Line::from(spans)));
     }
 }
 
@@ -707,6 +759,54 @@ mod tests {
         let spans = [StyleSpan { start: 4, len: 2, style: TextStyle::Spoiler }];
         let text: String = styled_body("cafe\u{301}!", &spans, &[]).into_iter().map(|(s, _)| s).collect();
         assert_eq!(text, "caf■!");
+    }
+
+    fn quote(text: &str, attachment: Option<signal_store::QuotedAttachment>) -> Vec<String> {
+        let quote = signal_store::Quote {
+            author: Some("a".into()),
+            author_name: "Leo".into(),
+            sent_at: 0,
+            text: text.into(),
+            thumbnail: None,
+            attachment,
+            story: false,
+            private_reply: None,
+            not_found: false,
+        };
+        let mut laid = Laid::default();
+        quote_rows(&mut laid, &quote, 20);
+        laid.rows
+            .iter()
+            .map(|row| match row {
+                Row::Text(line) => line.spans.iter().map(|s| s.content.as_ref()).collect(),
+                Row::Picture { .. } => String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quotes_show_three_lines_behind_a_bar() {
+        assert_eq!(quote("see  you\nthere", None), ["  ▎ Leo: see you there"]);
+        assert_eq!(
+            quote("one two three four five six seven eight nine ten eleven twelve", None),
+            ["  ▎ Leo: one two three", "  ▎ four five six", "  ▎ seven eight nine…"]
+        );
+        // No text: what the quoted attachment is, as the GUI says.
+        let photo = signal_store::QuotedAttachment { content_type: "image/jpeg".into(), ..Default::default() };
+        assert_eq!(quote(" ", Some(photo)), ["  ▎ Leo: Photo"]);
+    }
+
+    #[test]
+    fn reactions_are_pills() {
+        let reactions: Vec<_> = ["❤️", "👍", "❤️"]
+            .into_iter()
+            .map(|emoji| signal_store::Reaction { emoji: emoji.into(), author: None, sent_at: 0 })
+            .collect();
+        let mut laid = Laid::default();
+        reaction_row(&mut laid, &reactions);
+        let [Row::Text(line)] = laid.rows.as_slice() else { panic!("one row") };
+        let pills: Vec<_> = line.spans.iter().filter(|s| s.style.bg == Some(REACTION)).map(|s| s.content.as_ref()).collect();
+        assert_eq!(pills, [" ❤️ 2 ", " 👍 "]);
     }
 
     #[test]
