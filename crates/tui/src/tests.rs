@@ -821,6 +821,40 @@ fn outgoing(message: &mut signal_store::Message) {
     message.author = None;
 }
 
+/// Each message is striped apart from the next, across the row, ours in a
+/// pair of shades of our own.
+#[test]
+fn messages_take_turns_with_stripes() {
+    let mut demo = Demo::start();
+    let changes: Vec<Box<dyn FnOnce(&mut signal_store::Message)>> = vec![
+        Box::new(|m| {
+            incoming(m);
+            m.body = "first of theirs".into();
+        }),
+        Box::new(|m| {
+            incoming(m);
+            m.body = "second of theirs".into();
+        }),
+        Box::new(|m| {
+            outgoing(m);
+            m.body = "first of ours".into();
+        }),
+        Box::new(|m| {
+            outgoing(m);
+            m.body = "second of ours".into();
+        }),
+    ];
+    add_to_leo(&mut demo, changes);
+    demo.until_shown("second of ours");
+    let (_, _, laid) = demo.app.chat.as_ref().unwrap().laid.as_ref().unwrap();
+    assert_eq!(laid.backgrounds.len(), laid.rows.len());
+    let shade = |n: i64| laid.backgrounds[laid.starts[&(1_000_000 + n)]];
+    let (theirs, ours) = ([shade(0), shade(1)], [shade(2), shade(3)]);
+    assert_ne!(theirs[0], theirs[1]);
+    assert_ne!(ours[0], ours[1]);
+    assert!(ours.iter().all(|s| s.is_some() && !theirs.contains(s)), "{theirs:?} {ours:?}");
+}
+
 #[test]
 fn shared_contacts_and_payments_show_what_they_hold() {
     use signal_store::{ContactMethod, ContactMethodKind, MessageContent, PaymentEvent, PostalAddress, SharedContact};

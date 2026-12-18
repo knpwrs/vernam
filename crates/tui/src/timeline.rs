@@ -52,6 +52,9 @@ pub struct Laid {
     pub pictures: Vec<Picture>,
     /// Each message's first row.
     pub starts: HashMap<i64, usize>,
+    /// Each row's background, across the timeline's width: its message's
+    /// stripe, or the found or selected message's highlight.
+    pub backgrounds: Vec<Option<Color>>,
     /// The selected message's rows, first and past the last.
     pub selected: Option<(usize, usize)>,
 }
@@ -97,6 +100,8 @@ pub fn layout(messages: &[Message], cx: &Context) -> Laid {
     let mut laid = Laid::default();
     let width = cx.width.max(INDENT + 8);
     let mut previous: Option<&Message> = None;
+    // Messages striped so far: each next one takes the other shade.
+    let mut striped = 0usize;
     for message in messages {
         let day = local(message.sent_at).date_naive();
         if previous.is_none_or(|p| local(p.sent_at).date_naive() != day) {
@@ -142,10 +147,39 @@ pub fn layout(messages: &[Message], cx: &Context) -> Laid {
             laid.rows.push(Row::Text(Line::from(Span::styled(label, Style::default().fg(Color::Red)))));
         }
         body(&mut laid, message, width, cx);
+        let shades = stripes(message.direction == Direction::Outgoing, truecolor());
+        fill(&mut laid, first, shades[striped % 2]);
+        striped += 1;
         highlight(&mut laid, first, message.id, cx);
         previous = Some(message);
     }
+    laid.backgrounds.resize(laid.rows.len(), None);
     laid
+}
+
+/// The rows from `first` on, given `background`.
+fn fill(laid: &mut Laid, first: usize, background: Option<Color>) {
+    laid.backgrounds.resize(laid.rows.len(), None);
+    laid.backgrounds[first..].fill(background);
+}
+
+/// A message's two stripes, which it takes turn about with the messages
+/// around it, so each reads apart from the next even under one header
+/// (where the GUI draws a bubble apiece). Ours are blue, as the GUI's
+/// bubbles are, where the terminal has the colors for it; else a lighter
+/// pair of grays than theirs.
+fn stripes(outgoing: bool, truecolor: bool) -> [Option<Color>; 2] {
+    match (outgoing, truecolor) {
+        (false, _) => [None, Some(Color::Indexed(234))],
+        (true, true) => [Some(Color::Rgb(16, 30, 50)), Some(Color::Rgb(24, 42, 68))],
+        (true, false) => [Some(Color::Indexed(235)), Some(Color::Indexed(236))],
+    }
+}
+
+/// The terminal says it draws 24-bit color (`COLORTERM`).
+fn truecolor() -> bool {
+    static TRUECOLOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRUECOLOR.get_or_init(|| std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit"))
 }
 
 /// The rows from `first` on, highlighted if they're the message jumped to
@@ -159,17 +193,14 @@ fn highlight(laid: &mut Laid, first: usize, id: i64, cx: &Context) {
     } else {
         return;
     };
-    for row in &mut laid.rows[first..] {
-        if let Row::Text(line) = row {
-            line.style = line.style.bg(background);
-        }
-    }
+    fill(laid, first, Some(background));
 }
 
 /// A found message's background: the chat list's highlight.
 pub const FOUND: Color = Color::Indexed(238);
-/// The selected message's: a shade apart from a found one's.
-pub const SELECTED: Color = Color::Indexed(237);
+/// The selected message's: a shade apart from a found one's, and lighter
+/// than the stripes.
+pub const SELECTED: Color = Color::Indexed(239);
 
 fn local(millis: i64) -> chrono::DateTime<Local> {
     Local.timestamp_millis_opt(millis).single().unwrap_or_else(Local::now)
@@ -331,8 +362,8 @@ fn quote_rows(laid: &mut Laid, quote: &signal_store::Quote, width: u16) {
 }
 
 /// A reaction pill's background: set apart from the text over it, and
-/// from a found or selected message's background.
-const REACTION: Color = Color::Indexed(236);
+/// from every stripe and highlight behind it.
+const REACTION: Color = Color::Indexed(240);
 
 /// The reactions under a message, if it has any, each in a pill as the
 /// GUI's are, so they don't read as a line of the message or the next.

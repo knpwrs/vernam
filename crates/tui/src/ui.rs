@@ -1086,6 +1086,10 @@ fn draw_timeline(
         if laid.selected.is_some_and(|(first, last)| (first..last).contains(&(start + n))) {
             frame.buffer_mut().set_string(area.x, y, "▌", Style::default().fg(Color::Cyan));
         }
+        // Its message's stripe or highlight, across the row.
+        if let Some(background) = laid.backgrounds.get(start + n).copied().flatten() {
+            frame.buffer_mut().set_style(Rect { x, y, width, height: 1 }, Style::default().bg(background));
+        }
         match row {
             Row::Text(line) => {
                 frame.buffer_mut().set_line(x, y, line, width);
