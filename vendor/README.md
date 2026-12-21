@@ -103,6 +103,8 @@ Changes:
 - `src/manager/registered.rs`, `src/manager/confirmation.rs`: the device's
   capabilities include `replyPrivately`, as Desktop's since commit 0a01c0b,
   and `adminRemoveAndDelete` (f53f1eb3).
+- `src/manager/registered.rs`, `src/manager/confirmation.rs`: no `spqr`
+  capability, as Desktop stopped sending it (commit 925660a1).
 - `src/manager/registered.rs`: `Manager::send_message_without_profile_key`
   sends a group update to someone outside the group without our profile key
   (Desktop commit fc51588a). `send_message` behaves as before.
@@ -245,3 +247,5 @@ this revision on 2026-11-05. Changes:
   server answers an unlinked device that way, and upstream's generic
   websocket error left the app retrying, shown as offline, instead of
   reporting the device unlinked.
+- `src/websocket/account.rs`, `src/push_service/linking.rs`: no `spqr`
+  capability (Desktop commit 925660a1).

@@ -86,8 +86,6 @@ pub struct DeviceCapabilities {
     pub transfer: bool,
     #[serde(default)]
     pub attachment_backfill: bool,
-    #[serde(default)]
-    pub spqr: bool,
     // For some reason, this uses snake case while everything else uses camel case.
     #[serde(default, rename = "profiles_v2")]
     pub profiles_v2: bool,
@@ -108,7 +106,6 @@ impl Default for DeviceCapabilities {
             storage: false,
             transfer: false,
             attachment_backfill: false,
-            spqr: true,
             profiles_v2: false,
             username_change_sync_message: false,
             reply_privately: false,

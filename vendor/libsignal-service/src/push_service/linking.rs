@@ -26,13 +26,9 @@ pub struct LinkAccountAttributes {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 // Keep in sync with https://github.com/signalapp/Signal-Desktop/blob/main/ts/types/Capabilities.d.ts.
+// signal-gpui: no `spqr` any more, as Desktop stopped sending it (commit 925660a1).
 pub struct LinkCapabilities {
     pub attachment_backfill: bool,
-    /// Sparse Post-Quantum Ratchet (`SPARSE_POST_QUANTUM_RATCHET` on Signal Server).
-    ///
-    /// Required for all devices; the server returns 409 if a linking device omits this capability
-    /// while the account already has it on any existing device.
-    pub spqr: bool,
     pub username_change_sync_message: bool,
     /// Can take a private reply to a group message (Desktop commit 0a01c0b).
     pub reply_privately: bool,
@@ -46,7 +42,6 @@ impl Default for LinkCapabilities {
     fn default() -> Self {
         Self {
             attachment_backfill: false,
-            spqr: true,
             username_change_sync_message: true,
             reply_privately: true,
             admin_remove_and_delete: true,

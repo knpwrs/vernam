@@ -100,7 +100,6 @@ impl<S: Store> Manager<S, Confirmation> {
                         storage: true,
                         transfer: false,
                         attachment_backfill: false,
-                        spqr: true,
                         profiles_v2: false,
                         username_change_sync_message: true,
                         // signal-gpui: Desktop advertises it (commit 0a01c0b).
