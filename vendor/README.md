@@ -252,3 +252,7 @@ this revision on 2026-11-05. Changes:
 - `src/cipher.rs`: a sealed sender message whose certificate names a
   sender that isn't an ACI is dropped before it's decrypted, as Desktop's
   `unsealEnvelope` (commit 5f26c653). No retry is asked for.
+- `src/cipher.rs`: a sender key distribution message that fails to apply
+  is logged and the message carrying it is still handled, as Desktop's
+  `#innerHandleContentMessage` (commit 2b652907). Upstream failed the whole
+  envelope.

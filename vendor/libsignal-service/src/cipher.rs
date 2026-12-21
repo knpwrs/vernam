@@ -153,22 +153,22 @@ where
 
             // Ingest side-car messages *before* processing content (which possibly triggers an early `return Ok(None)`)
 
+            // signal-gpui: one that can't be applied is logged and the
+            // rest of the message still goes through, as Desktop's
+            // `#innerHandleContentMessage` does
+            // (ts/textsecure/MessageReceiver.preload.ts, commit 2b652907).
             if let Some(bytes) =
                 &plaintext.message.sender_key_distribution_message
             {
-                let skdm = SenderKeyDistributionMessage::try_from(&bytes[..])?;
-                let sender = plaintext.metadata.protocol_address()?;
-                process_sender_key_distribution_message(
-                    &sender,
-                    &skdm,
-                    &mut self.protocol_store,
-                )
-                .await?;
-                tracing::info!(
-                    distribution_id = %skdm.distribution_id()?,
-                    sender = %sender,
-                    "applied sender key distribution message"
-                );
+                if let Err(error) = self
+                    .apply_sender_key_distribution(bytes, &plaintext.metadata)
+                    .await
+                {
+                    tracing::error!(
+                        %error,
+                        "failed to process sender key distribution message"
+                    );
+                }
             }
 
             let Some(content) = &plaintext.message.content else {
@@ -234,6 +234,28 @@ where
         } else {
             Ok(None)
         }
+    }
+
+    /// Applies a sender key distribution message that came with a message.
+    async fn apply_sender_key_distribution(
+        &mut self,
+        bytes: &[u8],
+        metadata: &Metadata,
+    ) -> Result<(), ServiceError> {
+        let skdm = SenderKeyDistributionMessage::try_from(bytes)?;
+        let sender = metadata.protocol_address()?;
+        process_sender_key_distribution_message(
+            &sender,
+            &skdm,
+            &mut self.protocol_store,
+        )
+        .await?;
+        tracing::info!(
+            distribution_id = %skdm.distribution_id()?,
+            sender = %sender,
+            "applied sender key distribution message"
+        );
+        Ok(())
     }
 
     /// Verify a `PniSignatureMessage` sidecar against the sender's stored identity keys.
