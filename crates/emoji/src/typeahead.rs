@@ -214,6 +214,8 @@ mod tests {
         assert_eq!(jumbo_count(" 😂 👍🏽 🇺🇸 "), Some(3));
         assert_eq!(jumbo_count("❤"), Some(1));
         assert_eq!(jumbo_count("👩🏽‍💻"), Some(1));
+        // Mixed skin tones are emoji too (Desktop commit 3f948e63).
+        assert_eq!(jumbo_count("🧑🏻\u{200d}🤝\u{200d}🧑🏿"), Some(1));
         assert_eq!(jumbo_count("😂😂😂😂😂😂"), None);
         assert_eq!(jumbo_count("lol 😂"), None);
         assert_eq!(jumbo_count(""), None);

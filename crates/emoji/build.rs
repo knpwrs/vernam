@@ -46,6 +46,9 @@ struct Entry {
     shortcodes: Vec<String>,
     tags: Vec<String>,
     skins: Option<[String; 5]>,
+    /// Every skin-toned form, mixed tones included (`🧑🏻‍🤝‍🧑🏿`), so a
+    /// glyph lookup knows them all (Desktop commit 3f948e63).
+    variants: Vec<String>,
 }
 
 /// Lowercases and maps every run of separators to a single `_`, matching
@@ -117,6 +120,11 @@ fn main() {
             }
         }
 
+        let variants: Vec<String> = e
+            .get("skins")
+            .and_then(Value::as_array)
+            .map(|skins| skins.iter().filter_map(|s| s["emoji"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         let skins = e.get("skins").and_then(Value::as_array).and_then(|skins| {
             let mut out: [Option<String>; 5] = Default::default();
             for skin in skins {
@@ -151,6 +159,7 @@ fn main() {
                 .map(|t| t.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
                 .unwrap_or_default(),
             skins,
+            variants,
         });
     }
     entries.sort_by_key(|e| e.order);
@@ -270,6 +279,11 @@ fn main() {
                 glyphs.entry(s.clone()).or_insert((id, tone as u8 + 1));
                 glyphs.entry(s.replace('\u{FE0F}', "")).or_insert((id, tone as u8 + 1));
             }
+        }
+        // Mixed tones: the base emoji, with no one tone to name.
+        for s in &e.variants {
+            glyphs.entry(s.clone()).or_insert((id, 0));
+            glyphs.entry(s.replace('\u{FE0F}', "")).or_insert((id, 0));
         }
     }
     let glyphs: BTreeSet<_> = glyphs.into_iter().collect();

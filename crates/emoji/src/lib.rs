@@ -181,7 +181,9 @@ pub fn by_shortcode(code: &str) -> Option<&'static Emoji> {
 }
 
 /// Finds an emoji by glyph, accepting skin-toned and unqualified forms.
-/// Returns the base emoji and the tone that was applied.
+/// Returns the base emoji and the tone that was applied: none for a form
+/// with mixed tones (`🧑🏻‍🤝‍🧑🏿`), which is found too (Desktop commit
+/// 3f948e63).
 pub fn by_glyph(glyph: &str) -> Option<(&'static Emoji, Option<SkinTone>)> {
     let packed = GLYPHS.get(glyph)?;
     let emoji = get((packed >> 8) as EmojiId)?;
@@ -242,6 +244,14 @@ mod tests {
         let (heart, tone) = by_glyph("❤").unwrap();
         assert_eq!(heart.name, "red heart");
         assert_eq!(tone, None);
+
+        // Mixed tones (Desktop commit 3f948e63), with and without VS16.
+        let (couple, tone) = by_glyph("🧑🏻\u{200d}🤝\u{200d}🧑🏿").unwrap();
+        assert_eq!(couple.name, "people holding hands");
+        assert_eq!(tone, None);
+        let (kiss, _) = by_glyph("🧑🏻\u{200d}\u{2764}\u{200d}\u{1f48b}\u{200d}🧑🏾").unwrap();
+        assert_eq!(kiss.name, "kiss");
+        assert_eq!(by_glyph("🧑🏽\u{200d}🤝\u{200d}🧑🏽").map(|(_, t)| t), Some(Some(SkinTone::Medium)));
     }
 
     #[test]
