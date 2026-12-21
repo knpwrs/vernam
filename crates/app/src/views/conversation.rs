@@ -2537,7 +2537,7 @@ impl ConversationView {
         }
 
         let author_name = message.author_name.clone().unwrap_or_else(|| "Unknown".into());
-        let author_open = message.author.clone().map(|a| (self.state.clone(), a, self.id.clone()));
+        let author_open = message.author.clone().map(|a| (self.state.clone(), a));
         // The mini player's title for its audio: who sent it.
         let title = self.reactor_name(message.author.as_deref(), cx);
         let author_color = {
@@ -2838,7 +2838,7 @@ impl ConversationView {
             }
         };
         let author_name = message.author_name.clone().unwrap_or_else(|| "Unknown".into());
-        let author_open = message.author.clone().map(|a| (self.state.clone(), a, self.id.clone()));
+        let author_open = message.author.clone().map(|a| (self.state.clone(), a));
         let author_color = {
             let members = self.state.read(cx).conversation(&self.id).map(|c| c.members.clone()).unwrap_or_default();
             crate::theme::name_color(&members, message.author.as_deref().unwrap_or(""), gpui_kit::component::ActiveTheme::theme(&**cx).is_dark())
@@ -2890,7 +2890,7 @@ impl ConversationView {
             _ => None,
         };
         let author_name = message.author_name.clone().unwrap_or_else(|| "Unknown".into());
-        let author_open = message.author.clone().map(|a| (self.state.clone(), a, self.id.clone()));
+        let author_open = message.author.clone().map(|a| (self.state.clone(), a));
         let author_color = {
             let members = self.state.read(cx).conversation(&self.id).map(|c| c.members.clone()).unwrap_or_default();
             crate::theme::name_color(&members, message.author.as_deref().unwrap_or(""), gpui_kit::component::ActiveTheme::theme(&**cx).is_dark())
@@ -3876,17 +3876,18 @@ fn reactions_below(message: &Message) -> f32 {
     }
 }
 
-/// A sender's name in a group bubble, then their member label as a pill
-/// tinted with the name's colour (Desktop's `GroupMemberLabel`).
-/// A group message's author, as Desktop shows it: their name in their
-/// color, opening the contact modal (`open`: the app, their service id and
-/// the group), and their member label.
+/// A sender's name in a group bubble, in their color, then their member
+/// label as a pill tinted with the name's colour (Desktop's
+/// `GroupMemberLabel`). Clicking the name (`open`: the app and their service
+/// id) opens your 1:1 chat with them, as Desktop's `Message.#renderAuthor`
+/// does since commit 4e4bd838.
 fn author_line(
     name: String,
     color: Hsla,
     label: Option<signal_store::MemberLabel>,
-    open: Option<(Entity<AppState>, String, ConversationId)>,
+    open: Option<(Entity<AppState>, String)>,
 ) -> impl IntoElement {
+    let title = name.clone();
     div()
         .flex()
         .items_center()
@@ -3895,15 +3896,22 @@ fn author_line(
         .child(
             div()
                 .id("author-name")
+                .debug_selector(|| "author-name".into())
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
                 .truncate()
                 .child(name)
-                .when_some(open, |d, (state, sid, group)| {
-                    d.cursor_pointer().on_click(move |_, window, cx| {
+                .when_some(open, |d, (state, sid)| {
+                    d.cursor_pointer().on_click(move |_, _, cx| {
                         cx.stop_propagation();
-                        crate::views::contact::open_contact(state.clone(), sid.clone(), Some(group.clone()), window, cx);
+                        let entry = signal_store::DirectoryEntry {
+                            id: ConversationId::direct(&sid),
+                            kind: ConversationKind::Direct,
+                            title: title.clone(),
+                            phone: None,
+                        };
+                        state.update(cx, |s, cx| s.start_conversation(entry, cx));
                     })
                 }),
         )
@@ -8031,6 +8039,35 @@ mod tests {
         // (Its formatting is saved just after it.)
         let sent = wait_for_messages(&backend, MAYA, 1, |m| m.body == "loud" && !m.styles.is_empty()).remove(0);
         assert_eq!(sent.styles, [signal_store::StyleSpan { start: 0, len: 4, style: signal_store::TextStyle::Bold }]);
+        backend.shutdown();
+    }
+
+    /// A sender's name in a group opens your 1:1 chat with them (Desktop
+    /// commit 4e4bd838).
+    #[gpui_kit::test]
+    fn a_senders_name_opens_their_chat(cx: &mut TestAppContext) {
+        let (backend, _dir) = demo_backend(cx);
+        wait_for_messages(&backend, GROUP, 1, |m| m.direction == Direction::Incoming);
+        let (mut cx, view) = open_view(cx, &backend, GROUP);
+        let state = view.read_with(&cx, |v, _| v.state.clone());
+        chats_loaded(&mut cx, &state);
+        let name = bounds(&mut cx, "author-name".into());
+        cx.simulate_click(name.center(), gpui_kit::Modifiers::none());
+        let opened = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |s, _| s.selected.clone()).filter(|c| c.0 != GROUP).and_then(|c| c.as_direct().map(str::to_owned))
+        };
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if opened(&mut cx).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let author = opened(&mut cx).expect("a 1:1 chat opened");
+        // (Read now: the demo may still have been adding the group's
+        // messages when the view opened.)
+        wait_for_messages(&backend, GROUP, 1, |m| m.author.as_deref() == Some(author.as_str()));
+        assert!(!cx.update(|window, cx| gpui_kit::component::WindowExt::has_active_dialog(window, cx)), "no contact dialog");
         backend.shutdown();
     }
 
