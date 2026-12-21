@@ -4183,11 +4183,21 @@ fn text_runs(
 ) -> TextLayout {
     use signal_store::TextStyle;
     let valid = |r: &std::ops::Range<usize>| r.end <= body.len() && body.is_char_boundary(r.start) && body.is_char_boundary(r.end);
-    let links: Vec<(std::ops::Range<usize>, String)> = find_links(body);
     let mentions: Vec<std::ops::Range<usize>> =
         mentions.iter().map(|m| m.start..m.start + m.len).filter(|r| valid(r)).collect();
     let styles: Vec<(std::ops::Range<usize>, TextStyle)> =
         styles.iter().map(|s| (s.start..s.start + s.len, s.style)).filter(|(r, _)| valid(r)).collect();
+    // A link partly under a hidden spoiler or a mention, whose text isn't
+    // what shows, isn't a link (Desktop's `removeHiddenLinks`,
+    // `ts/types/BodyRange.std.ts`, commit 4c48322e).
+    let hidden: Vec<&std::ops::Range<usize>> = mentions
+        .iter()
+        .chain(styles.iter().filter(|(_, s)| *s == TextStyle::Spoiler && !revealed).map(|(r, _)| r))
+        .collect();
+    let links: Vec<(std::ops::Range<usize>, String)> = find_links(body)
+        .into_iter()
+        .filter(|(link, _)| !hidden.iter().any(|r| r.start < link.end && link.start < r.end))
+        .collect();
     let mut cuts = vec![0, body.len()];
     cuts.extend(links.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(mentions.iter().flat_map(|r| [r.start, r.end]));
@@ -4240,10 +4250,8 @@ fn text_runs(
     }
     let mut clicks: Vec<_> = links.into_iter().map(|(r, url)| (r, TextClick::Open(url))).collect();
     if !revealed {
-        // A hidden spoiler takes the click, even over a link inside it.
-        let spoilers: Vec<_> = styles.iter().filter(|(_, s)| *s == TextStyle::Spoiler).map(|(r, _)| r.clone()).collect();
-        clicks.retain(|(r, _)| !spoilers.iter().any(|s| s.start < r.end && r.start < s.end));
-        clicks.extend(spoilers.into_iter().map(|r| (r, TextClick::Reveal)));
+        // A hidden spoiler takes the click (links under it are gone).
+        clicks.extend(styles.iter().filter(|(_, s)| *s == TextStyle::Spoiler).map(|(r, _)| (r.clone(), TextClick::Reveal)));
     }
     let mut content = body.to_owned();
     if let Some((spacer, bg)) = spacer {
@@ -6285,6 +6293,31 @@ mod tests {
         let (_, runs, clicks) = super::text_runs(body, &[], &styles, true, fg, None);
         assert!(runs.iter().all(|r| r.background_color.is_none()));
         assert_eq!(clicks, [(at("https")..at(" end"), super::TextClick::Open("https://x.org".into()))]);
+    }
+
+    /// A link partly under a hidden spoiler, or under a mention, isn't a
+    /// link: no underline and no click (Desktop commit 4c48322e).
+    #[test]
+    fn links_partly_hidden_are_not_links() {
+        use signal_store::{MentionSpan, StyleSpan, TextStyle};
+        let fg = gpui_kit::hsla(0., 0., 0., 1.);
+        let underlined = |runs: &[gpui_kit::TextRun]| runs.iter().any(|r| r.underline.is_some());
+        let opens = |clicks: &[(std::ops::Range<usize>, super::TextClick)]| {
+            clicks.iter().any(|(_, click)| matches!(click, super::TextClick::Open(_)))
+        };
+
+        let body = "see https://x.org/secret end";
+        let at = |text: &str| body.find(text).unwrap();
+        let styles = [StyleSpan { start: at("secret"), len: "secret".len(), style: TextStyle::Spoiler }];
+        let (_, runs, clicks) = super::text_runs(body, &[], &styles, false, fg, None);
+        assert!(!underlined(&runs) && !opens(&clicks), "partly hidden");
+        let (_, runs, clicks) = super::text_runs(body, &[], &styles, true, fg, None);
+        assert!(underlined(&runs) && opens(&clicks), "shown, it's a link again");
+
+        let body = "go https://x.org/@Bo now";
+        let mention = [MentionSpan { start: body.find("@Bo").unwrap(), len: 3, aci: "b".into() }];
+        let (_, runs, clicks) = super::text_runs(body, &mention, &[], true, fg, None);
+        assert!(!underlined(&runs) && !opens(&clicks), "under a mention");
     }
 
     use gpui_kit::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size};
