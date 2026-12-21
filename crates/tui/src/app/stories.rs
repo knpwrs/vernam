@@ -398,6 +398,15 @@ impl App {
         rows
     }
 
+    /// The chosen destinations still listed: one chosen before it was
+    /// deleted, or a group since blocked or taken off the list, isn't sent
+    /// to (Desktop's `SendStoryModal`, commit 5f84b7cf).
+    pub fn shown_story_targets(&self) -> Vec<Target> {
+        let Some(creator) = self.stories.as_ref().and_then(|s| s.creator.as_ref()) else { return Vec::new() };
+        let rows = self.creator_rows();
+        creator.targets.iter().filter(|t| rows.iter().any(|r| matches!(r, FormRow::Target(shown) if shown == *t))).cloned().collect()
+    }
+
     /// Ticks while the box is open: the viewer's clock.
     pub(super) fn stories_tick(&mut self) {
         let Some(viewer) = self.stories.as_mut().and_then(|s| s.viewer.as_mut()) else { return };
@@ -846,17 +855,17 @@ impl App {
     /// The form's Send: a text story at once; a photo or video once its
     /// file is read and checked as the GUI checks it.
     fn post_story(&mut self) {
-        let Some(stories) = self.stories.as_mut() else { return };
-        let Some(creator) = stories.creator.as_mut() else { return };
-        let targets: Vec<StoryTarget> = creator
-            .targets
-            .iter()
+        let targets: Vec<StoryTarget> = self
+            .shown_story_targets()
+            .into_iter()
             .map(|t| match t {
                 Target::MyStory => StoryTarget::MyStory,
-                Target::List(id) => StoryTarget::List(id.clone()),
-                Target::Group(id) => StoryTarget::Group(id.clone()),
+                Target::List(id) => StoryTarget::List(id),
+                Target::Group(id) => StoryTarget::Group(id),
             })
             .collect();
+        let Some(stories) = self.stories.as_mut() else { return };
+        let Some(creator) = stories.creator.as_mut() else { return };
         if targets.is_empty() {
             creator.error = Some("Choose where it goes".into());
             return;

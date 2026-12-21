@@ -2674,6 +2674,31 @@ fn a_text_story_posts_to_my_story_after_choosing_who_sees_it() {
     demo.until("My Story's privacy to be kept", |app| app.stories.as_ref().is_some_and(|s| s.settings.my_story_privacy_set));
 }
 
+/// A story goes only to destinations still listed: a custom story deleted
+/// after it was chosen isn't sent to (Desktop commit 5f84b7cf).
+#[test]
+fn a_story_goes_only_to_destinations_still_listed() {
+    use crate::app::stories::{FormRow, Target};
+    let mut demo = Demo::start();
+    demo.open_stories();
+    demo.key(KeyCode::Char('t'));
+    demo.until_shown("Text story");
+    demo.type_text("Trail closed");
+    let group = demo.app.story_group_targets().first().expect("the demo's group story").id.clone();
+    let creator = demo.app.stories.as_mut().unwrap().creator.as_mut().unwrap();
+    creator.targets.insert(Target::List("deleted-list".into()));
+    creator.targets.insert(Target::Group(group.clone()));
+    assert_eq!(demo.app.shown_story_targets(), [Target::Group(group.clone())]);
+    // Only the deleted one: nothing to send to.
+    demo.app.stories.as_mut().unwrap().creator.as_mut().unwrap().targets.remove(&Target::Group(group));
+    while demo.app.stories.as_ref().unwrap().creator.as_ref().unwrap().row != FormRow::Send {
+        demo.key(KeyCode::Down);
+    }
+    demo.key(KeyCode::Enter);
+    demo.until_shown("Choose where it goes");
+    assert!(Demo::story_text(&demo.app, "Trail closed").is_none());
+}
+
 #[test]
 fn a_photo_story_posts_from_a_file_to_a_group() {
     let mut demo = Demo::start();

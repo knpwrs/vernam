@@ -412,12 +412,12 @@ impl StoryCreator {
             }
         };
         let targets: Vec<StoryTarget> = self
-            .targets
-            .iter()
+            .shown_targets(cx)
+            .into_iter()
             .map(|t| match t {
                 Target::MyStory => StoryTarget::MyStory,
-                Target::List(id) => StoryTarget::List(id.clone()),
-                Target::Group(id) => StoryTarget::Group(ConversationId(id.clone())),
+                Target::List(id) => StoryTarget::List(id),
+                Target::Group(id) => StoryTarget::Group(ConversationId(id)),
             })
             .collect();
         if targets.is_empty() {
@@ -579,12 +579,29 @@ impl StoryCreator {
         cx.notify();
     }
 
+    /// The chosen destinations still listed: one chosen before it was
+    /// deleted, or a group since blocked or taken off the list, isn't sent
+    /// to (Desktop's `SendStoryModal`, commit 5f84b7cf).
+    pub(crate) fn shown_targets(&self, cx: &gpui_kit::App) -> Vec<Target> {
+        let state = self.state.read(cx);
+        let lists = state.custom_story_lists();
+        let groups = shown_group_stories(state);
+        self.targets
+            .iter()
+            .filter(|t| match t {
+                Target::MyStory => true,
+                Target::List(id) => lists.iter().any(|l| l.id == *id),
+                Target::Group(id) => groups.iter().any(|g| g.id.0 == *id),
+            })
+            .cloned()
+            .collect()
+    }
+
     fn render_targets(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let (groups, lists, my_story, privacy_set) = {
             let state = self.state.read(cx);
-            // Desktop's `getGroupStories`: groups whose story is on the list.
             let groups: Vec<(String, String, usize)> =
-                state.group_stories().into_iter().filter(|c| !c.blocked).map(|c| (c.id.0.clone(), c.title.clone(), c.members.len())).collect();
+                shown_group_stories(state).into_iter().map(|c| (c.id.0.clone(), c.title.clone(), c.members.len())).collect();
             (groups, state.custom_story_lists(), state.my_story(), state.my_story_privacy_set)
         };
         let white = Hsla { h: 0., s: 0., l: 1., a: 1. };
@@ -819,6 +836,12 @@ impl StoryCreator {
     }
 }
 
+/// The groups listed to post to: Desktop's `getGroupStories` (groups whose
+/// story is on the list), less blocked ones.
+fn shown_group_stories(state: &AppState) -> Vec<signal_store::Conversation> {
+    state.group_stories().into_iter().filter(|c| !c.blocked).collect()
+}
+
 /// A button that tests can find.
 fn tagged(id: &'static str, button: Button) -> gpui_kit::Div {
     div().debug_selector(move || id.into()).child(button)
@@ -835,7 +858,7 @@ impl Render for StoryCreator {
         let height = (window.viewport_size().height - px(260.)).clamp(px(200.), px(720.));
         let ready = self.ready(cx);
         let choosing = self.choosing;
-        let any_target = !self.targets.is_empty();
+        let any_target = !self.shown_targets(cx).is_empty();
         div()
             .id("story-creator")
             .debug_selector(|| "story-creator".into())

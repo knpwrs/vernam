@@ -1029,6 +1029,38 @@ mod tests {
     /// The demo's house group, with no story.
     const HOUSE: &str = "g:0000000000000000000000000000000000000000000000000000000000000003";
 
+    /// A story goes only to destinations still listed: not to a custom
+    /// story deleted, or a group taken off the list, after it was chosen
+    /// (Desktop commit 5f84b7cf).
+    #[gpui_kit::test]
+    fn a_story_goes_only_to_destinations_still_listed(cx: &mut TestAppContext) {
+        use crate::views::story_creator::Target;
+        let (mut cx, state, root, backend, _dir) = demo_window(cx);
+        let hikers = signal_store::ConversationId(HIKERS.into());
+        wait(&mut cx, "the demo", &|cx| state.read_with(cx, |s, _| s.group_stories().iter().any(|g| g.id == hikers)));
+        state.update(&mut cx, |s, cx| s.create_text_story(cx));
+        wait(&mut cx, "the creator", &|cx| cx.debug_bounds("story-creator").is_some());
+        let creator = root.read_with(&cx, |r, _| r.story_creator.as_ref().map(|(c, _)| c.clone())).unwrap();
+        cx.update(|window, cx| {
+            creator.update(cx, |c, cx| {
+                c.text.update(cx, |input, cx| input.set_value("Summit", window, cx));
+                c.targets.insert(Target::List("deleted-list".into()));
+                c.targets.insert(Target::Group(HIKERS.into()));
+            })
+        });
+        let shown = |cx: &mut VisualTestContext| cx.update(|_, cx| creator.read(cx).shown_targets(cx));
+        assert_eq!(shown(&mut cx), [Target::Group(HIKERS.into())]);
+        // Taken off the list while chosen: nothing's left to send to.
+        state.update(&mut cx, |s, cx| s.set_story_send_mode(vec![hikers.clone()], signal_store::StorySendMode::Never, cx));
+        assert!(shown(&mut cx).is_empty());
+        let before = state.read_with(&cx, |s, _| s.my_stories().len());
+        creator.update(&mut cx, |c, cx| c.send(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("story-creator").is_some(), "nothing sent, so still open");
+        assert_eq!(state.read_with(&cx, |s, _| s.my_stories().len()), before);
+        backend.shutdown();
+    }
+
     #[gpui_kit::test]
     fn group_stories_are_added_removed_and_chosen_on_the_send_screen(cx: &mut TestAppContext) {
         use signal_store::StorySendMode;
