@@ -1176,11 +1176,8 @@ pub(crate) fn safe_file_name(name: &str) -> String {
 
 pub fn attachment_meta(p: &AttachmentPointer) -> AttachmentMeta {
     AttachmentMeta {
-        content_type: p
-            .content_type
-            .clone()
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "application/octet-stream".into()),
+        // Desktop's `processAttachment` (commit 1783477b).
+        content_type: crate::media::content_type_or_octet_stream(p.content_type.as_deref()),
         file_name: p.file_name.as_deref().map(safe_file_name),
         size: p.size.unwrap_or(0).into(),
         width: p.width.filter(|w| *w > 0),
@@ -1481,7 +1478,8 @@ fn map_data_message(dm: &DataMessage, origin: Origin, ts: i64, ctx: &MapContext)
             // Filled in from the quoted message once it's found locally.
             thumbnail: None,
             attachment: q.attachments.first().map(|a| signal_store::QuotedAttachment {
-                content_type: a.content_type.clone().unwrap_or_default(),
+                // Desktop's `processQuote` (commit 1783477b).
+                content_type: crate::media::content_type_or_octet_stream(a.content_type.as_deref()),
                 file_name: a.file_name.as_deref().map(safe_file_name),
                 ..Default::default()
             }),

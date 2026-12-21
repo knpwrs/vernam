@@ -1046,7 +1046,8 @@ async fn import_item(
                             use proto::message_attachment::Flag;
                             let flag = a.thumbnail.as_ref().map(|t| t.flag.enum_value_or_default());
                             signal_store::QuotedAttachment {
-                                content_type: a.contentType.clone().unwrap_or_default(),
+                                // As Desktop's import (commit 1783477b).
+                                content_type: crate::media::content_type_or_octet_stream(a.contentType.as_deref()),
                                 file_name: a.fileName.as_deref().map(crate::mapping::safe_file_name),
                                 voice: flag == Some(Flag::VOICE_MESSAGE),
                                 gif: flag == Some(Flag::GIF),
@@ -1407,7 +1408,8 @@ fn outgoing_status(statuses: &[proto::SendStatus]) -> DeliveryStatus {
 fn attachment(pointer: &proto::FilePointer) -> AttachmentMeta {
     let locator = pointer.locatorInfo.as_ref();
     AttachmentMeta {
-        content_type: pointer.contentType.clone().unwrap_or_else(|| "application/octet-stream".into()),
+        // Desktop's `convertFilePointerToAttachment` (commit 1783477b).
+        content_type: crate::media::content_type_or_octet_stream(pointer.contentType.as_deref()),
         file_name: pointer.fileName.as_deref().map(crate::mapping::safe_file_name),
         size: locator.map_or(0, |l| u64::from(l.size)),
         width: pointer.width,

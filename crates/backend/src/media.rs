@@ -59,6 +59,33 @@ pub fn content_type_for_file(name: &str) -> &'static str {
     }
 }
 
+/// Whether a received content type is a bare `type/subtype` of RFC 6838
+/// name characters, at most 127 each, with no parameters: Desktop's
+/// `isValidContentType` (`ts/util/getContentTypeOrOctetStream.std.ts`,
+/// commit 1783477b), since other clients compare them as exact strings.
+pub fn is_valid_content_type(value: &str) -> bool {
+    let name = |part: &str| {
+        let mut chars = part.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
+            && part.len() <= 127
+            && chars.all(|c| c.is_ascii_alphanumeric() || "!#$&^_.+-".contains(c))
+    };
+    value.split_once('/').is_some_and(|(kind, subtype)| name(kind) && name(subtype))
+}
+
+/// A received attachment's content type, or `application/octet-stream`
+/// when it's missing or not valid (Desktop's `getContentTypeOrOctetStream`).
+pub fn content_type_or_octet_stream(value: Option<&str>) -> String {
+    match value.filter(|v| !v.is_empty()) {
+        Some(value) if is_valid_content_type(value) => value.to_owned(),
+        Some(value) => {
+            tracing::warn!(length = value.len(), "invalid content type");
+            "application/octet-stream".to_owned()
+        }
+        None => "application/octet-stream".to_owned(),
+    }
+}
+
 /// A file name safe to save under: the last path component, without
 /// control characters, at most 100 characters.
 pub fn safe_file_name(name: &str) -> String {
@@ -559,6 +586,46 @@ mod tests {
         assert_eq!(safe_file_name("a\\b\u{7}.txt"), "b.txt");
         assert_eq!(safe_file_name(".hidden"), "hidden");
         assert_eq!(safe_file_name(""), "file");
+    }
+
+    /// Desktop's cases (`getContentTypeOrOctetStream_test.std.ts`).
+    #[test]
+    fn received_content_types_are_checked() {
+        let long = "a".repeat(127);
+        for valid in [
+            "image/jpeg",
+            "image/svg+xml",
+            "audio/x-m4a",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &format!("{long}/{long}"),
+        ] {
+            assert!(is_valid_content_type(valid), "{valid:?}");
+        }
+        let too_long = "a".repeat(128);
+        for invalid in [
+            "",
+            "application",
+            "application/",
+            "/pdf",
+            "application/pdf/html",
+            "application/.html",
+            "application/pdf .html",
+            "application/pdf\n.html",
+            "application/\u{202e}fdp.html",
+            "application/pdf\u{0}",
+            "application/pdfé",
+            "image/jpeg; charset=x",
+            "text/plain;charset=utf-8",
+            "text/plain ",
+            &format!("{too_long}/pdf"),
+            &format!("application/{too_long}"),
+        ] {
+            assert!(!is_valid_content_type(invalid), "{invalid:?}");
+        }
+        assert_eq!(content_type_or_octet_stream(Some("image/jpeg")), "image/jpeg");
+        for fallback in [None, Some(""), Some("application/pdf .html"), Some("text/plain; charset=utf-8")] {
+            assert_eq!(content_type_or_octet_stream(fallback), "application/octet-stream", "{fallback:?}");
+        }
     }
 
     use super::*;
