@@ -4,7 +4,7 @@ use aes::cipher::block_padding::{Iso7816, Padding};
 use base64::prelude::*;
 use libsignal_core::ServiceIdKind;
 use libsignal_protocol::{
-    group_decrypt, message_decrypt_prekey, message_decrypt_signal,
+    group_decrypt, message_decrypt_prekey, message_decrypt_signal, Aci,
     message_encrypt, process_sender_key_distribution_message,
     sealed_sender_decrypt_to_usmc, sealed_sender_encrypt,
     CiphertextMessageType, DeviceId, IdentityKeyStore, KyberPreKeyStore,
@@ -850,6 +850,20 @@ async fn sealed_sender_decrypt(
     {
         return Err(SignalProtocolError::InvalidSealedSenderMessage(
             "trust root validation failed".to_string(),
+        )
+        .into());
+    }
+
+    // signal-gpui: a certificate whose sender isn't an ACI is dropped before
+    // anything is decrypted, as Desktop's `unsealEnvelope` does
+    // (ts/textsecure/MessageReceiver.preload.ts, commit 5f26c653). No
+    // sender goes with the error, so no retry is asked for. It also keeps
+    // a sender that isn't a UUID from reaching the `expect` below.
+    if Aci::parse_from_service_id_string(usmc.sender()?.sender_uuid()?)
+        .is_none()
+    {
+        return Err(SignalProtocolError::InvalidSealedSenderMessage(
+            "sender certificate without an ACI".to_string(),
         )
         .into());
     }

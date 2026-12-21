@@ -249,3 +249,6 @@ this revision on 2026-11-05. Changes:
   reporting the device unlinked.
 - `src/websocket/account.rs`, `src/push_service/linking.rs`: no `spqr`
   capability (Desktop commit 925660a1).
+- `src/cipher.rs`: a sealed sender message whose certificate names a
+  sender that isn't an ACI is dropped before it's decrypted, as Desktop's
+  `unsealEnvelope` (commit 5f26c653). No retry is asked for.
