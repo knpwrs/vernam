@@ -484,10 +484,22 @@ impl GroupOperations {
             .map(|m| self.decrypt_requesting_member(m))
             .collect::<Result<_, _>>()?;
 
+        // signal-gpui: a banned member that can't be decrypted is left out
+        // rather than failing the whole group, as Desktop's
+        // `decryptGroupState` does (ts/groups.preload.ts, commit 0188b0d3).
         let members_banned = members_banned
             .into_iter()
-            .map(|m| self.decrypt_banned_member(m))
-            .collect::<Result<_, _>>()?;
+            .filter_map(|m| {
+                self.decrypt_banned_member(m)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            %error,
+                            "unable to decrypt a banned member, dropping it"
+                        )
+                    })
+                    .ok()
+            })
+            .collect();
 
         let access_control =
             access_control.map(TryInto::try_into).transpose()?;
@@ -647,19 +659,37 @@ impl GroupOperations {
             Ok(GroupChange::MemberAccess(m.members_access.try_into()?))
         });
 
+        // signal-gpui: a banned member that can't be decrypted is left out
+        // of the change rather than failing it, as Desktop's
+        // `decryptGroupChange` does (ts/groups.preload.ts, commit 0188b0d3).
         let add_members_banned = add_members_banned
             .into_iter()
             .filter_map(|m| m.added)
-            .map(|m| {
-                Ok(GroupChange::AddBannedMember(self.decrypt_banned_member(m)?))
-            });
+            .filter_map(|m| {
+                self.decrypt_banned_member(m)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            %error,
+                            "unable to decrypt an added banned member, dropping it"
+                        )
+                    })
+                    .ok()
+            })
+            .map(|m| Ok(GroupChange::AddBannedMember(m)));
 
-        let delete_members_banned =
-            delete_members_banned.into_iter().map(|m| {
-                Ok(GroupChange::DeleteBannedMember(
-                    self.decrypt_service_id(&m.deleted_user_id)?,
-                ))
-            });
+        let delete_members_banned = delete_members_banned
+            .into_iter()
+            .filter_map(|m| {
+                self.decrypt_service_id(&m.deleted_user_id)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            %error,
+                            "unable to decrypt a deleted banned member, dropping it"
+                        )
+                    })
+                    .ok()
+            })
+            .map(|id| Ok(GroupChange::DeleteBannedMember(id)));
 
         let promote_members_pending_pni_aci_profile_key =
             promote_members_pending_pni_aci_profile_key

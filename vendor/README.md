@@ -256,3 +256,7 @@ this revision on 2026-11-05. Changes:
   is logged and the message carrying it is still handled, as Desktop's
   `#innerHandleContentMessage` (commit 2b652907). Upstream failed the whole
   envelope.
+- `src/groups_v2/operations.rs`: a banned member whose service id doesn't
+  decrypt is dropped with a warning, in a group's state and in a change,
+  as Desktop's `decryptGroupState` and `decryptGroupChange` (commit
+  0188b0d3). Upstream failed the whole group.

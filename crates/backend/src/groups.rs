@@ -503,6 +503,52 @@ mod tests {
         }
     }
 
+    /// A banned member that can't be decrypted is left out, and the rest of
+    /// the group or change still applies (Desktop commit 0188b0d3, in the
+    /// vendored `GroupOperations`).
+    #[test]
+    fn undecryptable_banned_members_are_dropped() {
+        use presage::libsignal_service::{groups_v2::GroupChange, protocol::ServiceId};
+        use proto::group_change::actions::{AddMemberBannedAction, DeleteMemberBannedAction};
+        let secret = GroupSecretParams::derive_from_master_key(GroupMasterKey::new([7; 32]));
+        let operations = GroupOperations::new(secret);
+        let banned = ServiceId::from(Aci::from_uuid_bytes([5; 16]));
+        let good = zkgroup::serialize(&secret.encrypt_service_id(banned));
+        let bad = vec![0u8; good.len()];
+        let entry = |user_id: &Vec<u8>, timestamp| proto::MemberBanned { user_id: user_id.clone(), timestamp };
+
+        let group = operations
+            .decrypt_group(proto::Group { members_banned: vec![entry(&bad, 1), entry(&good, 2)], ..Default::default() })
+            .expect("the group still decrypts");
+        assert_eq!(group.members_banned.len(), 1);
+        assert_eq!(group.members_banned[0].user_id, banned);
+
+        let editor = Aci::from_uuid_bytes([6; 16]);
+        let actions = proto::group_change::Actions {
+            group_id: secret.get_group_identifier().to_vec(),
+            source_user_id: zkgroup::serialize(&secret.encrypt_service_id(editor.into())),
+            version: 3,
+            add_members_banned: vec![
+                AddMemberBannedAction { added: Some(entry(&bad, 1)) },
+                AddMemberBannedAction { added: Some(entry(&good, 2)) },
+            ],
+            delete_members_banned: vec![
+                DeleteMemberBannedAction { deleted_user_id: bad.clone() },
+                DeleteMemberBannedAction { deleted_user_id: good.clone() },
+            ],
+            ..Default::default()
+        };
+        let changes = operations
+            .decrypt_group_change(proto::GroupChange { actions: actions.encode_to_vec(), ..Default::default() })
+            .expect("the change still decrypts");
+        assert_eq!(changes.version, 3);
+        assert!(matches!(
+            changes.changes.as_slice(),
+            [GroupChange::AddBannedMember(added), GroupChange::DeleteBannedMember(deleted)]
+                if added.user_id == banned && *deleted == banned
+        ));
+    }
+
     #[test]
     fn credentials_are_per_utc_day() {
         assert_eq!(today(1_700_000_000), 1_699_920_000);
