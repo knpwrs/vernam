@@ -14,7 +14,14 @@ use regex::Regex;
 
 const REDACTED: &str = "[REDACTED]";
 const UPLOAD_URL: &str = "https://debuglogs.org";
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// A slow upload that keeps making progress can finish (Desktop's
+/// `UPLOAD_TIMEOUT`, `ts/logging/uploadDebugLog.node.ts`, commit a41f7c3a):
+/// a minute to connect, ten for it all. Desktop also gives up on a socket
+/// idle for a minute; reqwest has no such timeout (its `read_timeout`
+/// counts from the request's start until the response's headers, so it
+/// would cap the whole upload), so a stalled upload waits out the ten.
+const UPLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Log files live here, one per day (see the app's logging setup).
 pub fn log_dir(data_dir: &Path) -> PathBuf {
@@ -130,6 +137,7 @@ pub async fn upload(log: &str, app_version: &str) -> anyhow::Result<String> {
     let client = reqwest::Client::builder()
         .use_preconfigured_tls(crate::link_preview::tls_config()?)
         .user_agent(format!("vernam/{app_version}"))
+        .connect_timeout(UPLOAD_CONNECT_TIMEOUT)
         .timeout(UPLOAD_TIMEOUT)
         .build()?;
 
