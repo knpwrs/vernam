@@ -35,6 +35,7 @@ made-up config; the fetch hasn't been run against Signal's server.
 | `disappearingCalls` | Call notices follow the chat's disappearing timer. | Done, always on: a call's notice takes the chat's timer and counts down once it's seen and the call is over (`signal_store::call_history`). |
 | `remoteMute.send` | Muting someone in a group call. | Done, always on (`Command::RemoteMute`). |
 | `calling.smartFlushing` | The value of WebRTC's `WebRTC-Audio-NetEqSmartFlushing` field trial (Desktop commit f3b7a60), not a version flag. | Follows the config when a call manager starts (`signal_calls::field_trials`), on top of the field trials RingRTC's Desktop wrapper always sets, which we now set too. Unit tested; not tried in a real call. |
+| `calling.enableAudioAdaptation` | RingRTC's audio adaptation in 1:1 calls (`CallConfig::with_enable_adaptation`, RingRTC v2.78.1, Desktop commit 9c9ee89e): longer audio packets and a lower bitrate range. | Follows `desktop.calling.enableAudioAdaptation.prod` when a 1:1 call goes ahead (`RemoteConfig::audio_adaptation`), as Desktop's `proceed`. Not tried in a real call. |
 
 ### Limits (`global.*`), with Desktop's defaults
 
@@ -407,7 +408,7 @@ upload hasn't been tried against Signal's servers. Left:
 ## Calls
 
 1:1 and group voice and video calls work (see the README): `crates/calls`
-drives RingRTC v2.77.0 with Signal's prebuilt WebRTC, signaling travels as
+drives RingRTC v2.78.1 with Signal's prebuilt WebRTC, signaling travels as
 `CallMessage`s through presage, TURN relays come from
 `GET /v2/calling/relays`, and group calls go through Signal's calling server
 with a membership proof from `GET /v1/groups/token`. Not done yet:

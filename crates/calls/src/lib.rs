@@ -443,7 +443,7 @@ impl Calls {
         );
         let mut manager =
             // One factory for 1:1 and group calls, as RingRTC's Desktop
-            // bridge passes (`electron.rs`, v2.77.0, which moved the
+            // bridge passes (`electron.rs`, since v2.77.0, which moved the
             // factory from the platform into the call manager).
             CallManager::new(platform, http::DelegatingClient::new(handler), factory.clone(), None)
                 .map_err(|e| anyhow!("{e}"))?;
@@ -477,7 +477,9 @@ impl Calls {
 
     /// Goes ahead with an incoming or outgoing call, through `relays`.
     /// `hide_ip` sends everything through the relays.
-    pub fn proceed(&mut self, call_id: CallId, relays: &[Relay], hide_ip: bool) {
+    /// `adaptation` turns on RingRTC's audio adaptation, as Desktop does
+    /// when `desktop.calling.enableAudioAdaptation` says (commit 9c9ee89e).
+    pub fn proceed(&mut self, call_id: CallId, relays: &[Relay], hide_ip: bool, adaptation: bool) {
         let ice: Vec<IceServer> = relays
             .iter()
             .map(|r| IceServer::new(r.username.clone(), r.password.clone(), r.hostname.clone(), r.urls.clone()))
@@ -488,7 +490,7 @@ impl Calls {
         self.manager.proceed(
             call_id,
             NativeCallContext,
-            CallConfig::default(),
+            CallConfig::default().with_enable_adaptation(adaptation),
             None,
             media,
             ice,
@@ -915,7 +917,7 @@ pub fn offer_age(server_timestamp_ms: u64, now_ms: u64) -> Duration {
 }
 
 /// WebRTC's field trials, as RingRTC's own Desktop wrapper builds them
-/// (`src/node/ringrtc/Service.ts` in RingRTC v2.77.0, `createCallEndpoint`):
+/// (`src/node/ringrtc/Service.ts` in RingRTC v2.78.1, `createCallEndpoint`):
 /// its defaults, then what Desktop's `calling.preload.ts` adds, which is
 /// only `WebRTC-Audio-NetEqSmartFlushing` from the remote config's
 /// `desktop.calling.smartFlushing` (Desktop commit f3b7a60). An empty value

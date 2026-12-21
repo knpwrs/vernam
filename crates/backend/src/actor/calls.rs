@@ -516,7 +516,8 @@ impl Actor {
             }),
             None => Vec::new(),
         };
-        self.with_calls(|calls| calls.proceed(call_id, &relays, hide_ip));
+        let adaptation = crate::remote_config::current().audio_adaptation();
+        self.with_calls(|calls| calls.proceed(call_id, &relays, hide_ip, adaptation));
     }
 
     /// The call is over: note it in the chat, and clear it.

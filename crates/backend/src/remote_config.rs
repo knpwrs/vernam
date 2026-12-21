@@ -99,6 +99,14 @@ impl RemoteConfig {
 
     // ------------------------------------------------------------ features
 
+    /// RingRTC's audio adaptation in 1:1 calls
+    /// (`desktop.calling.enableAudioAdaptation`, Desktop's
+    /// `enableAudioAdaptation` in `ts/services/calling.preload.ts`, commit
+    /// 9c9ee89e).
+    pub fn audio_adaptation(&self) -> bool {
+        self.feature("calling.enableAudioAdaptation")
+    }
+
     /// Polls in 1:1 chats (`desktop.pollSend1to1`, Desktop's
     /// `isPollSend1to1Enabled`). Groups always have polls.
     pub fn poll_send_1to1(&self) -> bool {
@@ -443,6 +451,14 @@ mod tests {
         assert!(config.is_enabled("cds.limit"));
         assert!(!config.is_enabled("android.something"));
         assert!(!config.is_enabled("desktop.internalUser"));
+    }
+
+    #[test]
+    fn audio_adaptation_follows_its_version_flag() {
+        assert!(!RemoteConfig::default().audio_adaptation());
+        let flag = |v: &str| RemoteConfig::from_pairs([("desktop.calling.enableAudioAdaptation.prod", v)]);
+        assert!(flag("8.0.0").audio_adaptation());
+        assert!(!flag("99.0.0").audio_adaptation());
     }
 
     #[test]
