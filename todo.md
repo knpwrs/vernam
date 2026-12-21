@@ -144,6 +144,19 @@ Vernam is on libsignal 0.108.8, and Signal Desktop 8.41.0-alpha.1 on
 - It checks the `type` of a backup credential it receives; `backup_media.rs`
   doesn't.
 
+## Key changes on archived sessions
+
+Not done. Desktop 8.42 shows "safety number changed" for a message that
+decrypts on an archived session whose identity key differs from the one
+we trust (commit 56043622): libsignal 0.108.8 calls
+`IdentityKeyStore::record_received_identity` for it, and Desktop's store
+records the key change. presage-store-sqlite, a git dependency rather
+than a vendored one, doesn't implement that method, so libsignal's default
+does nothing. Our notices come from `check_identity` in the backend,
+which compares the store's trusted key with the last one it saw, so the
+trusted key stays the same and such a message shows no notice. It needs
+the method in the store, and a way for the backend to hear of the key.
+
 ## Attachments in transferred history
 
 Both tiers are read (`backup_media.rs`): the backup (media) tier first
