@@ -1,19 +1,29 @@
-//! Desktop's Appearance page: the theme, the chat color and the zoom
-//! level. (Its language choice isn't here.)
+//! Desktop's Appearance page: the time format, the theme, the chat color
+//! and the zoom level. (Its language choice isn't here.)
 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Entity, TestSupportExt as _, div};
 
 use super::{Choice, Page, Settings, label_block, list, select};
+use signal_backend::time_format::TimeFormat;
+
 use crate::prefs::{ThemeSetting, ZOOM_FACTORS, zoom_label};
 use crate::theme::Palette;
 
 pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App) -> AnyElement {
     let state = settings.read(cx).state.clone();
-    let (theme, zoom) = {
+    let (theme, zoom, time_format) = {
         let prefs = &state.read(cx).prefs;
-        (prefs.theme, prefs.zoom)
+        (prefs.theme, prefs.zoom, prefs.time_format)
     };
+    // Desktop's "Time format", right after Language (`Preferences.dom.tsx`).
+    let time_formats = TimeFormat::ALL
+        .into_iter()
+        .map(|choice| {
+            let state = state.clone();
+            Choice::new(choice.label(), choice == time_format, move |_, cx| state.update(cx, |s, cx| s.set_time_format(choice, cx)))
+        })
+        .collect();
     let themes = ThemeSetting::ALL
         .into_iter()
         .map(|choice| {
@@ -53,7 +63,12 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
     list(
         None,
         None,
-        [select("theme", "Theme", None, themes, false, palette), chat_color, select("zoom", "Zoom level", None, zooms, false, palette)],
+        [
+            select("time-format", "Time format", None, time_formats, false, palette),
+            select("theme", "Theme", None, themes, false, palette),
+            chat_color,
+            select("zoom", "Zoom level", None, zooms, false, palette),
+        ],
         palette,
     )
 }

@@ -71,6 +71,14 @@ checked:
   bundle (macOS 13 or later); only a stand-in ran in tests.
 - **Zoom** scales the theme's text size (and anything in rems); sizes in
   pixels stay, where Desktop zooms the whole page.
+- **Time format** (Appearance: System, 12-hour, 24-hour, Desktop commit
+  b94137549) is kept per account like the theme, where Desktop keeps it per
+  device, so the terminal app follows it too. System reads macOS's
+  `AppleICUForce24HourTime` and `AppleICUForce12HourTime` once at start
+  (Desktop reads them as its window opens), else the current region's
+  clock (`NSDateFormatter`'s "j" pattern), as Desktop's `Intl` formatting
+  with the system's locales does. It changes only the time of day in each timestamp; the date
+  parts stay as they were.
 - **Per-chat settings:** Desktop's per-chat "While muted" and unread
   reminder choices (contact and group record fields) aren't read or
   offered; the global ones apply everywhere.

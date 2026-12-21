@@ -206,6 +206,6 @@ fn confirm_keep_deleted_off(state: Entity<AppState>, window: &mut Window, cx: &m
 fn import_description(synced_at: Option<i64>) -> SharedString {
     use chrono::TimeZone as _;
     let at = synced_at.and_then(|at| chrono::Local.timestamp_millis_opt(at).single());
-    let last = at.map(|t| format!(" Last import at {} {}", t.format("%-m/%-d/%Y"), t.format("%-I:%M:%S %p"))).unwrap_or_default();
+    let last = at.map(|t| format!(" Last import at {} {}", t.format("%-m/%-d/%Y"), t.format(signal_backend::time_format::shown().pattern_with_seconds()))).unwrap_or_default();
     format!("Import all Signal groups and contacts from your mobile device.{last}").into()
 }

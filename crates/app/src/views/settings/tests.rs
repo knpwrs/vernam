@@ -305,6 +305,21 @@ fn appearance_sets_the_theme_and_zoom(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn appearance_sets_the_time_format(cx: &mut TestAppContext) {
+    use signal_backend::time_format::{self, HourCycle, TimeFormat};
+    let h = Harness::open(cx, Page::Appearance);
+    assert_eq!(h.value(cx, "time-format").as_deref(), Some("System"));
+    h.state.update(cx, |s, cx| s.set_time_format(TimeFormat::Hour24, cx));
+    assert_eq!(h.value(cx, "time-format").as_deref(), Some("24-hour"));
+    assert_eq!(time_format::shown(), HourCycle::H24);
+    assert!(wait(cx, |_| h.stored(time_format::SETTING_TIME_FORMAT).as_deref() == Some("Prefer24")));
+    h.state.update(cx, |s, cx| s.set_time_format(TimeFormat::Hour12, cx));
+    assert_eq!(h.value(cx, "time-format").as_deref(), Some("12-hour"));
+    assert_eq!(time_format::shown(), HourCycle::H12);
+    assert!(wait(cx, |_| h.stored(time_format::SETTING_TIME_FORMAT).as_deref() == Some("Prefer12")));
+}
+
+#[gpui_kit::test]
 fn notifications_turn_off_and_back_on(cx: &mut TestAppContext) {
     use crate::notifications::NotificationSetting;
     let h = Harness::open(cx, Page::Notifications);

@@ -141,7 +141,7 @@ pub fn presets(now: DateTime<Local>) -> Vec<(String, DateTime<Local>)> {
 }
 
 fn time_of_day(time: DateTime<Local>) -> String {
-    time.format("%-I:%M %p").to_string()
+    signal_backend::time_format::time_of_day(&time)
 }
 
 /// When a scheduled message goes: "Today at 8:00 PM", "Tomorrow at
@@ -310,6 +310,7 @@ mod tests {
 
     #[test]
     fn presets_skip_tonight_once_its_close() {
+        signal_backend::time_format::set_shown(signal_backend::time_format::TimeFormat::Hour12);
         let labels = |now| presets(now).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
         assert_eq!(labels(local(2026, 11, 17, 9, 30)), ["In 1 hour", "Tonight at 8:00 PM", "Tomorrow at 8:00 AM"]);
         assert_eq!(labels(local(2026, 11, 17, 19, 30)), ["In 1 hour", "Tomorrow at 8:00 AM"]);
@@ -321,12 +322,16 @@ mod tests {
 
     #[test]
     fn labels_name_the_day() {
+        signal_backend::time_format::set_shown(signal_backend::time_format::TimeFormat::Hour12);
         let now = local(2026, 11, 17, 9, 0);
         let label = |t: DateTime<Local>| when_label(t.timestamp_millis(), now);
         assert_eq!(label(local(2026, 11, 17, 20, 0)), "Today at 8:00 PM");
         assert_eq!(label(local(2026, 11, 18, 8, 5)), "Tomorrow at 8:05 AM");
         assert_eq!(label(local(2026, 11, 23, 9, 0)), "Mon, Nov 23 at 9:00 AM");
         assert_eq!(label(local(2027, 1, 4, 9, 0)), "Mon, Jan 4, 2027 at 9:00 AM");
+        signal_backend::time_format::set_shown(signal_backend::time_format::TimeFormat::Hour24);
+        assert_eq!(label(local(2026, 11, 17, 20, 0)), "Today at 20:00");
+        assert_eq!(label(local(2026, 11, 18, 8, 5)), "Tomorrow at 08:05");
     }
 
     #[test]

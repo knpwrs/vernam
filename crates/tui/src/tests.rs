@@ -2789,6 +2789,40 @@ fn a_settings_read_from_before_a_change_doesnt_undo_it() {
 }
 
 #[test]
+fn the_time_format_follows_the_guis_setting() {
+    use crate::app::settings::Item;
+    use chrono::TimeZone as _;
+    use signal_backend::time_format::{HourCycle, SETTING_TIME_FORMAT, TimeFormat};
+    let mut demo = Demo::start();
+    demo.open_loaded("Leo Martin");
+    let sent: Vec<i64> = demo.app.chat.as_ref().unwrap().messages.iter().map(|m| m.sent_at).collect();
+    let times = |cycle: HourCycle| -> Vec<String> {
+        sent.iter().map(|at| format!("{} ", cycle.format(&chrono::Local.timestamp_millis_opt(*at).single().unwrap()))).collect()
+    };
+    // System, then the GUI's next choices: 12-hour, then 24-hour.
+    let step = |demo: &mut Demo, want: TimeFormat| {
+        run(demo, "/settings");
+        settings_to(demo, Item::TimeFormat);
+        demo.key(KeyCode::Enter);
+        assert_eq!(demo.app.prefs.time_format, want);
+        demo.until_shown(want.label());
+        demo.key(KeyCode::Esc);
+    };
+    step(&mut demo, TimeFormat::Hour12);
+    let screen = demo.draw();
+    let shown = times(HourCycle::H12).iter().position(|t| screen.contains(t.as_str()));
+    let Some(ix) = shown else { panic!("no 12-hour time: {screen}") };
+    step(&mut demo, TimeFormat::Hour24);
+    let screen = demo.draw();
+    assert!(screen.contains(times(HourCycle::H24)[ix].as_str()) && !screen.contains(times(HourCycle::H12)[ix].as_str()), "{screen}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stored(&demo, SETTING_TIME_FORMAT).as_deref() != Some("Prefer24") {
+        assert!(Instant::now() < deadline, "the time format never saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn a_custom_default_timer_steps_to_its_neighbours() {
     use crate::app::settings::Item;
     const DAY: u32 = 24 * 60 * 60;

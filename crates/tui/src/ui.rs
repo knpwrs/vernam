@@ -857,7 +857,7 @@ pub(crate) fn short_time(millis: i64) -> String {
     let Some(at) = Local.timestamp_millis_opt(millis).single() else { return String::new() };
     let now = Local::now();
     if at.date_naive() == now.date_naive() {
-        at.format("%H:%M").to_string()
+        signal_backend::time_format::time_of_day(&at)
     } else if (now - at).num_days() < 6 {
         at.format("%a").to_string()
     } else {

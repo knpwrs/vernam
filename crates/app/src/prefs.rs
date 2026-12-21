@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Window, px};
 use signal_backend::AccountSetting;
+use signal_backend::time_format::TimeFormat;
 
 /// Desktop's theme choice (`theme-setting`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,11 +83,18 @@ pub struct ThemeChoice(pub ThemeSetting);
 
 impl Global for ThemeChoice {}
 
-/// Applies a theme choice and zoom factor to every window: light or dark
-/// as chosen (System follows macOS), and the base text size scaled.
+/// Applies an account's theme choice, zoom factor and time format to every
+/// window: light or dark as chosen (System follows macOS), the base text
+/// size scaled, and every time drawn again in the format.
 /// Zoom scales text and anything sized in rems; sizes given in pixels
 /// stay, where Desktop's zoom scales the whole page.
-pub fn apply(theme: ThemeSetting, zoom: f32, cx: &mut App) {
+pub fn apply(prefs: &Prefs, cx: &mut App) {
+    let (theme, zoom) = (prefs.theme, prefs.zoom);
+    if signal_backend::time_format::shown_format() != prefs.time_format {
+        signal_backend::time_format::set_shown(prefs.time_format);
+        // Views that didn't change keep what they drew; this draws them all.
+        cx.refresh_windows();
+    }
     cx.set_global(ThemeChoice(theme));
     match theme {
         ThemeSetting::System => Theme::sync_system_appearance(None, cx),
@@ -180,6 +188,7 @@ impl Toggle {
 pub const KEYS: &[&str] = &[
     signal_backend::SETTING_THEME,
     ZOOM_KEY,
+    signal_backend::time_format::SETTING_TIME_FORMAT,
     AUTO_CONVERT_EMOJI_KEY,
     signal_backend::SETTING_CONTACTS_SYNCED_AT,
     signal_backend::SETTING_UNIVERSAL_EXPIRE_TIMER,
@@ -196,6 +205,8 @@ pub use signal_emoji::{default_reactions, preferred_reactions};
 pub struct Prefs {
     pub theme: ThemeSetting,
     pub zoom: f32,
+    /// 12-hour or 24-hour times, or the system's.
+    pub time_format: TimeFormat,
     /// The account's on/off settings as stored, defaults filled in.
     pub flags: BTreeMap<AccountSetting, bool>,
     /// Typed emoticons become emoji (":-)" → 🙂).
@@ -219,7 +230,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { theme: ThemeSetting::System, zoom: 1., flags: BTreeMap::new(), auto_convert_emoji: true, contacts_synced_at: None, toggles: BTreeMap::new(),
+        Self { theme: ThemeSetting::System, zoom: 1., time_format: TimeFormat::System, flags: BTreeMap::new(), auto_convert_emoji: true, contacts_synced_at: None, toggles: BTreeMap::new(),
             universal_timer: 0,
             number_shared: false,
             number_discoverable: false,
@@ -237,6 +248,7 @@ impl Prefs {
         Self {
             theme: ThemeSetting::from_setting(get(signal_backend::SETTING_THEME)),
             zoom: get(ZOOM_KEY).and_then(|z| z.parse().ok()).filter(|z: &f32| z.is_finite() && *z > 0.).unwrap_or(1.),
+            time_format: TimeFormat::from_setting(get(signal_backend::time_format::SETTING_TIME_FORMAT)),
             flags,
             auto_convert_emoji: get(AUTO_CONVERT_EMOJI_KEY) != Some("false"),
             contacts_synced_at: get(signal_backend::SETTING_CONTACTS_SYNCED_AT).and_then(|t| t.parse().ok()),
@@ -286,7 +298,7 @@ mod tests {
     #[test]
     fn stored_values_read_with_desktops_defaults() {
         let prefs = Prefs::from_values(&HashMap::new());
-        assert_eq!((prefs.theme, prefs.zoom), (ThemeSetting::System, 1.));
+        assert_eq!((prefs.theme, prefs.zoom, prefs.time_format), (ThemeSetting::System, 1., TimeFormat::System));
         assert!(prefs.auto_convert_emoji && prefs.contacts_synced_at.is_none());
         assert!(prefs.on(Toggle::IncomingCalls) && prefs.on(Toggle::CallSounds) && !prefs.on(Toggle::AlwaysRelayCalls));
         assert!(!prefs.on(Toggle::NotificationSounds) && !prefs.on(Toggle::MessageSounds));
@@ -296,13 +308,14 @@ mod tests {
         let values: HashMap<String, Option<String>> = [
             (signal_backend::SETTING_THEME, "dark"),
             (ZOOM_KEY, "1.25"),
+            (signal_backend::time_format::SETTING_TIME_FORMAT, "Prefer24"),
             (signal_backend::SETTING_REACTION_NOTIFICATIONS, "false"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), Some(v.to_owned())))
         .collect();
         let prefs = Prefs::from_values(&values);
-        assert_eq!((prefs.theme, prefs.zoom), (ThemeSetting::Dark, 1.25));
+        assert_eq!((prefs.theme, prefs.zoom, prefs.time_format), (ThemeSetting::Dark, 1.25, TimeFormat::Hour24));
         assert!(!prefs.flags[&AccountSetting::ReactionNotifications]);
         for theme in ThemeSetting::ALL {
             assert_eq!(ThemeSetting::from_setting(Some(theme.as_setting())), theme);

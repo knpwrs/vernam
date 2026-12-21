@@ -24,7 +24,7 @@ The app runs every account at once, each with its own backend thread, database, 
 
 - `remote_config::current()` is the backend thread's own account's config (a thread-local the backend installs). The interface reads `AppState::remote_config()`, never a global, and functions it calls take the config.
 - One notification center serves every account: `AccountNotifier` prefixes ids and threads with the account, and the Dock's badge adds them up.
-- Theme and zoom are account settings; only the shown account's apply (`AppState::shown`). `window_active` means the window is in front *and* shows that account, which is what reading chats and suppressing notifications need.
+- Theme, zoom and time format are account settings; only the shown account's apply (`AppState::shown`, `prefs::apply`; the time format goes to `signal_backend::time_format::set_shown`). `window_active` means the window is in front *and* shows that account, which is what reading chats and suppressing notifications need.
 - The terminal app (`crates/tui`) is another process on the same kind of data. `signal_profile::lock` locks an account's directory for whichever process opens it; anything that starts a backend locks first.
 - Calls: `CallLines` tells each backend whether another account is in a call, so it answers "busy". A voice message recording in any account keeps every account from starting a call (`VoiceRecordings`), since they share the microphone.
 

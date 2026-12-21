@@ -233,7 +233,7 @@ fn full_time(millis: i64) -> String {
     chrono::Local
         .timestamp_millis_opt(millis)
         .single()
-        .map(|t| t.format("%A, %B %-d, %Y at %-I:%M %p").to_string())
+        .map(|t| t.format(&format!("%A, %B %-d, %Y at {}", signal_backend::time_format::shown().pattern())).to_string())
         .unwrap_or_default()
 }
 

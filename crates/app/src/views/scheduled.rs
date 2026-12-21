@@ -56,11 +56,16 @@ pub fn pick_time(
     let presets: Vec<(String, i64)> =
         crate::scheduled::presets(now).into_iter().map(|(label, at)| (label, at.timestamp_millis())).collect();
     let today = now.date_naive();
+    // The time format's clock.
+    let (hour_cycle, date_format) = match signal_backend::time_format::shown() {
+        signal_backend::time_format::HourCycle::H12 => (HourCycle::H12, "%a, %b %-d, %Y %-I:%M %p"),
+        signal_backend::time_format::HourCycle::H24 => (HourCycle::H23, "%a, %b %-d, %Y %H:%M"),
+    };
     let custom = cx.new(|cx| {
         let mut picker = DatePickerState::new(window, cx)
             .time_precision(TimePrecision::Minute)
-            .hour_cycle(HourCycle::H12)
-            .date_format("%a, %b %-d, %Y %-I:%M %p")
+            .hour_cycle(hour_cycle)
+            .date_format(date_format)
             .disabled_matcher(move |day: &chrono::NaiveDate| *day < today);
         let start = (today + chrono::Duration::days(1)).and_time(NaiveTime::from_hms_opt(CUSTOM_HOUR, 0, 0).unwrap_or_default());
         picker.set_date_time(start, window, cx);

@@ -722,10 +722,10 @@ impl AppState {
     }
 
     /// The window shows this account (`shown`) or another of the app's:
-    /// its theme and zoom apply, and it's in front only while shown.
+    /// its theme, zoom and time format apply, and it's in front only while shown.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if shown && !self.shown {
-            crate::prefs::apply(self.prefs.theme, self.prefs.zoom, cx);
+            crate::prefs::apply(&self.prefs, cx);
         }
         self.shown = shown;
         self.window_active &= shown;
@@ -1687,7 +1687,7 @@ impl AppState {
                 self.prefs = Default::default();
                 self.pending_prefs.clear();
                 if self.shown {
-                    crate::prefs::apply(self.prefs.theme, self.prefs.zoom, cx);
+                    crate::prefs::apply(&self.prefs, cx);
                 }
                 self.seen_admin_delete_education = false;
                 self.kt_status = None;
@@ -2054,7 +2054,7 @@ impl AppState {
                 this.prefs = crate::prefs::Prefs::from_values(&values);
                 // Another account's theme and zoom are on screen.
                 if this.shown {
-                    crate::prefs::apply(this.prefs.theme, this.prefs.zoom, cx);
+                    crate::prefs::apply(&this.prefs, cx);
                 }
                 cx.notify();
             });
@@ -2086,7 +2086,7 @@ impl AppState {
     /// Desktop's Theme choice (Appearance).
     pub fn set_theme(&mut self, theme: crate::prefs::ThemeSetting, cx: &mut Context<Self>) {
         self.prefs.theme = theme;
-        crate::prefs::apply(theme, self.prefs.zoom, cx);
+        crate::prefs::apply(&self.prefs, cx);
         self.save_pref(signal_backend::SETTING_THEME, theme.as_setting().into(), cx);
         cx.notify();
     }
@@ -2094,8 +2094,17 @@ impl AppState {
     /// Desktop's Zoom level (Appearance).
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.prefs.zoom = zoom;
-        crate::prefs::apply(self.prefs.theme, zoom, cx);
+        crate::prefs::apply(&self.prefs, cx);
         self.save_pref(crate::prefs::ZOOM_KEY, zoom.to_string(), cx);
+        cx.notify();
+    }
+
+    /// Desktop's Time format (Appearance): every time shown follows it at
+    /// once (`setHourCycleOverride`, `ts/state/ducks/user.preload.ts`).
+    pub fn set_time_format(&mut self, format: signal_backend::time_format::TimeFormat, cx: &mut Context<Self>) {
+        self.prefs.time_format = format;
+        crate::prefs::apply(&self.prefs, cx);
+        self.save_pref(signal_backend::time_format::SETTING_TIME_FORMAT, format.as_setting().into(), cx);
         cx.notify();
     }
 

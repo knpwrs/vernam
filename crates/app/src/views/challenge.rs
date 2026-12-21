@@ -136,7 +136,8 @@ pub fn left_pane_dialog(state: &Entity<AppState>, palette: Palette, cx: &App) ->
     };
     if app.clock_skew {
         // `icu:clockSkewDetected`, then the device's date and time.
-        let now = chrono::Local::now().format("%b %-d, %Y, %-I:%M:%S %p %Z").to_string();
+        let seconds = signal_backend::time_format::shown().pattern_with_seconds();
+        let now = chrono::Local::now().format(&format!("%b %-d, %Y, {seconds} %Z")).to_string();
         return Some(
             card(true)
                 .debug_selector(|| "clock-skew".into())

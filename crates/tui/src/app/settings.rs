@@ -1,14 +1,14 @@
 //! `/settings`: the GUI's Settings (`views::settings`, after Desktop's
 //! Preferences) as a list over the chat, for what a terminal has use for:
-//! notifications, privacy, chats, media auto-download and calls. Enter or
-//! Space changes the chosen row. Each change goes where the GUI's goes: an
-//! account setting through the backend's command (which saves it and
-//! syncs it to the account's other devices), one of this device's
-//! straight to the database under the GUI's key. With `--shared` the
-//! terminal app runs the GUI's account, so the two share these; they
-//! can't run it at once (`signal_profile::lock`).
+//! notifications, privacy, the time format, chats, media auto-download
+//! and calls. Enter or Space changes the chosen row. Each change goes
+//! where the GUI's goes: an account setting through the backend's
+//! command (which saves it and syncs it to the account's other devices),
+//! one of this device's straight to the database under the GUI's key.
+//! With `--shared` the terminal app runs the GUI's account, so the two
+//! share these; they can't run it at once (`signal_profile::lock`).
 //!
-//! Left out: appearance, the theme and zoom (the terminal's own), stories
+//! Left out: the theme and zoom (the terminal's own), stories
 //! and their settings, the chat folders, blocked people, the devices for
 //! calls, and the settings for what the terminal app doesn't do (reaction
 //! notifications, unread reminders, spell check, text formatting, contact
@@ -22,6 +22,7 @@ use signal_backend::auto_download::{AutoDownload, SETTING_AUTO_DOWNLOAD};
 use signal_backend::chat_actions::TIMER_CHOICES;
 use signal_backend::notice_text::format_timer_long;
 use signal_backend::notifications::{NotificationSetting, SETTING_NOTIFICATION_SOUNDS};
+use signal_backend::time_format::{SETTING_TIME_FORMAT, TimeFormat};
 use signal_backend::{AccountSetting, Command};
 
 use super::{App, Msg, NOTICE_SHOWN};
@@ -53,6 +54,9 @@ pub struct Prefs {
     pub incoming_calls: bool,
     /// "Always relay calls".
     pub always_relay: bool,
+    /// 12-hour or 24-hour times, or the system's: the GUI's, so a time
+    /// reads the same in both.
+    pub time_format: TimeFormat,
 }
 
 impl Default for Prefs {
@@ -68,6 +72,7 @@ impl Default for Prefs {
             auto_download: AutoDownload::default(),
             incoming_calls: true,
             always_relay: false,
+            time_format: TimeFormat::System,
         }
     }
 }
@@ -96,6 +101,7 @@ impl Prefs {
             auto_download: AutoDownload::from_setting(get(SETTING_AUTO_DOWNLOAD).await.as_deref()),
             incoming_calls: get(signal_backend::SETTING_INCOMING_CALLS).await.as_deref() != Some("false"),
             always_relay: signal_backend::setting_on(get(signal_backend::SETTING_ALWAYS_RELAY_CALLS).await.as_deref()),
+            time_format: TimeFormat::from_setting(get(SETTING_TIME_FORMAT).await.as_deref()),
         }
     }
 }
@@ -116,6 +122,7 @@ pub enum Item {
     FindNumber,
     Timer,
     SealedSender,
+    TimeFormat,
     LinkPreviews,
     KeepMutedArchived,
     Photos,
@@ -141,6 +148,7 @@ pub const ROWS: &[(&str, Item)] = &[
     ("Privacy", Item::FindNumber),
     ("Privacy", Item::Timer),
     ("Privacy", Item::SealedSender),
+    ("Appearance", Item::TimeFormat),
     ("Chats", Item::LinkPreviews),
     ("Chats", Item::KeepMutedArchived),
     ("Media auto-download", Item::Photos),
@@ -176,6 +184,7 @@ impl Item {
             Self::FindNumber => "Who can find me by number",
             Self::Timer => "Default timer for new chats",
             Self::SealedSender => "Sealed sender: show status icon",
+            Self::TimeFormat => "Time format",
             Self::LinkPreviews => "Generate link previews",
             Self::KeepMutedArchived => "Keep muted chats archived",
             Self::Photos => "Photos",
@@ -212,6 +221,7 @@ impl Item {
             Self::FindNumber => "Nobody will be able to see you're on Signal unless you message them or have an existing chat with them.",
             Self::Timer => "Set a default disappearing message timer for all new chats started by you.",
             Self::SealedSender => "Show an icon in message details when they were delivered using sealed sender.",
+            Self::TimeFormat => "12-hour (1:00 PM) or 24-hour (13:00) times. System follows macOS's 24-hour time setting, else the region's clock.",
             Self::LinkPreviews => "Retrieve link previews directly from websites for messages you send.",
             Self::KeepMutedArchived => "Muted chats that are archived will remain archived when a new message arrives.",
             Self::Photos | Self::Videos | Self::Audio | Self::Documents => "Voice messages and stickers are always auto-downloaded.",
@@ -241,6 +251,7 @@ impl Item {
             Self::Documents => on(prefs.auto_download.documents),
             Self::IncomingCalls => on(prefs.incoming_calls),
             Self::AlwaysRelay => on(prefs.always_relay),
+            Self::TimeFormat => prefs.time_format.label().to_owned(),
             _ => on(self.flag().is_some_and(|setting| prefs.flag(setting))),
         }
     }
@@ -318,6 +329,7 @@ impl App {
         if !prefs.flag(AccountSetting::TypingIndicators) {
             self.typing.clear();
         }
+        self.show_time_format(prefs.time_format);
         self.prefs = prefs;
     }
 
@@ -449,6 +461,14 @@ impl App {
                 let value = flag_value(prefs.always_relay);
                 self.save_setting(signal_backend::SETTING_ALWAYS_RELAY_CALLS, value);
             }
+            // The GUI's choices in order; every time drawn after follows.
+            Item::TimeFormat => {
+                let at = TimeFormat::ALL.iter().position(|f| *f == prefs.time_format).unwrap_or(0) as isize;
+                prefs.time_format = TimeFormat::ALL[(at + by).rem_euclid(TimeFormat::ALL.len() as isize) as usize];
+                let format = prefs.time_format;
+                self.show_time_format(format);
+                self.save_setting(SETTING_TIME_FORMAT, format.as_setting());
+            }
             _ => {
                 let Some(setting) = item.flag() else { return };
                 let on = !prefs.flag(setting);
@@ -458,6 +478,17 @@ impl App {
                     self.typing.clear();
                 }
                 self.send(Command::SetAccountSetting { setting, on });
+            }
+        }
+    }
+
+    /// Every time drawn from now on in `format`, the open chat's laid out
+    /// again (Desktop redraws every time as the setting changes).
+    fn show_time_format(&mut self, format: TimeFormat) {
+        if signal_backend::time_format::shown_format() != format {
+            signal_backend::time_format::set_shown(format);
+            if let Some(chat) = self.chat.as_mut() {
+                chat.changed();
             }
         }
     }

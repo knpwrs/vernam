@@ -156,6 +156,9 @@ pub struct ConversationView {
     /// Scrolled in the last few seconds: the floating date shows (Desktop's
     /// `hasRecentlyScrolled`), until this task hides it.
     recently_scrolled: Option<gpui_kit::Task<()>>,
+    /// The clock the rows were measured with: a time's width decides
+    /// whether it fits on a bubble's last line.
+    hour_cycle: signal_backend::time_format::HourCycle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -441,6 +444,7 @@ impl ConversationView {
             read_after_load: false,
             unread_mentions: Vec::new(),
             recently_scrolled: None,
+            hour_cycle: signal_backend::time_format::shown(),
             _subscriptions: subscriptions,
         };
         this.load_request_details(cx);
@@ -3722,7 +3726,11 @@ fn render_meta(message: &Message, color: Hsla, palette: Palette, clicks: &MetaCl
                     .child("Delete failed, click for details"),
             ),
             (true, None) => d.child(div().text_color(palette.danger).child("Delete failed")),
-            (false, _) => d.child(message_time(message.sent_at)),
+            (false, _) => {
+                let time = message_time(message.sent_at);
+                let shown = time.clone();
+                d.child(div().debug_selector(move || format!("time-{id}-{shown}")).child(time))
+            }
         })
         // The timer follows the time, as in Desktop's `MessageMetadata`
         // (ts/components/conversation/MessageMetadata.dom.tsx).
@@ -5099,6 +5107,12 @@ impl Focusable for ConversationView {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The time format changed: rows off screen measure again too.
+        let hour_cycle = signal_backend::time_format::shown();
+        if hour_cycle != self.hour_cycle {
+            self.hour_cycle = hour_cycle;
+            self.list.remeasure();
+        }
         // Read fresh each draw; the focus subscriptions redraw it as focus
         // comes and goes.
         self.timeline_focused = self.timeline_focus.is_focused(window);
@@ -6697,6 +6711,26 @@ mod tests {
         // Padding (8 + 8) plus one 20pt line: the time didn't add a line.
         let bubble = bounds(&mut cx, format!("bubble-{}", messages[0].id));
         assert_eq!(bubble.size.height, px(36.), "{bubble:?}");
+        backend.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn times_follow_the_time_format_at_once(cx: &mut TestAppContext) {
+        use chrono::TimeZone as _;
+        use signal_backend::time_format::{HourCycle, TimeFormat};
+        let (backend, _dir) = demo_backend(cx);
+        // Two days old, so its footer shows the time of day.
+        let message = wait_for_messages(&backend, MAYA, 1, |m| m.body == "Did you get home okay?").remove(0);
+        let at = chrono::Local.timestamp_millis_opt(message.sent_at).single().unwrap();
+        let (mut cx, view) = open_view(cx, &backend, MAYA);
+        let state = cx.read(|cx| view.read(cx).state.clone());
+        cx.update(|_, cx| state.update(cx, |s, cx| s.set_time_format(TimeFormat::Hour12, cx)));
+        bounds(&mut cx, format!("time-{}-{}", message.id, HourCycle::H12.format(&at)));
+        // Settings' choice redraws the open chat's times, unchanged otherwise.
+        cx.update(|_, cx| state.update(cx, |s, cx| s.set_time_format(TimeFormat::Hour24, cx)));
+        cx.run_until_parked();
+        let selector: &'static str = Box::leak(format!("time-{}-{}", message.id, HourCycle::H24.format(&at)).into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} not drawn");
         backend.shutdown();
     }
 

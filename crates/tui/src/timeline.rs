@@ -215,7 +215,7 @@ fn author_color(author: &str) -> Color {
 }
 
 fn header(message: &Message, cx: &Context) -> Line<'static> {
-    let time = local(message.sent_at).format("%H:%M").to_string();
+    let time = signal_backend::time_format::time_of_day(&local(message.sent_at));
     let mut spans = vec![Span::styled(format!("{time} "), Style::default().fg(Color::DarkGray))];
     match (message.direction, &message.author) {
         (Direction::Outgoing, _) => spans.push(Span::styled("You", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD))),

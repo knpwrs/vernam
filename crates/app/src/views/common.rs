@@ -386,7 +386,8 @@ fn local(millis: i64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(millis).single()
 }
 
-/// Conversation list timestamp: "now", "5m", "3:41 PM", "Mon", "Mar 3", "3/3/24".
+/// Conversation list timestamp: "now", "5m", "3:41 PM" (or "15:41", as
+/// the time format says), "Mon", "Mar 3", "3/3/24".
 pub fn short_timestamp(millis: i64) -> String {
     let Some(time) = local(millis) else { return String::new() };
     let now = Local::now();
@@ -396,7 +397,7 @@ pub fn short_timestamp(millis: i64) -> String {
     } else if age.num_minutes() < 60 {
         format!("{}m", age.num_minutes())
     } else if time.date_naive() == now.date_naive() {
-        time.format("%-I:%M %p").to_string()
+        signal_backend::time_format::time_of_day(&time)
     } else if (now.date_naive() - time.date_naive()).num_days() < 7 {
         time.format("%a").to_string()
     } else if time.year() == now.year() {
@@ -415,7 +416,7 @@ pub fn message_time(millis: i64) -> String {
     } else if age.num_minutes() < 60 {
         format!("{}m", age.num_minutes())
     } else {
-        time.format("%-I:%M %p").to_string()
+        signal_backend::time_format::time_of_day(&time)
     }
 }
 

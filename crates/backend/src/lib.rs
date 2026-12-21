@@ -61,6 +61,7 @@ pub mod auto_download;
 pub mod routes;
 pub mod server_alerts;
 pub mod share_contact;
+pub mod time_format;
 mod sender_keys;
 
 pub use remote_config::{ConfigCell, RemoteConfig};
@@ -1483,6 +1484,9 @@ impl Backend {
     /// (or emits `NeedsLinking`). Events arrive on the returned receiver, which
     /// may be polled from any executor.
     pub fn start(config: Config) -> anyhow::Result<(Backend, mpsc::UnboundedReceiver<Event>)> {
+        // The system's clock (macOS's defaults and region, about 13 ms the
+        // first time) is read here rather than in the first frame drawn.
+        std::thread::spawn(time_format::system_hour_cycle);
         std::fs::create_dir_all(config.data_dir.join("attachments"))
             .with_context(|| format!("creating {}", config.data_dir.display()))?;
 

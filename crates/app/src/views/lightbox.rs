@@ -208,7 +208,7 @@ fn date_time(millis: i64) -> String {
     chrono::Local
         .timestamp_millis_opt(millis)
         .single()
-        .map(|t| t.format("%b %-d, %Y, %-I:%M %p").to_string())
+        .map(|t| t.format(&format!("%b %-d, %Y, {}", signal_backend::time_format::shown().pattern())).to_string())
         .unwrap_or_default()
 }
 
