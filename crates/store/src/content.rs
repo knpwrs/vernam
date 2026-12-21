@@ -19,6 +19,11 @@ pub enum MessageContent {
     GiftBadge(GiftBadge),
 }
 
+/// The most phone numbers, emails or addresses kept and shown for a shared
+/// contact (Desktop's `MAX_CONTACT_FIELD_ENTRIES`,
+/// `ts/types/EmbeddedContact.std.ts`, commit 9da99c88).
+pub const MAX_CONTACT_FIELD_ENTRIES: usize = 100;
+
 /// Desktop's `EmbeddedContactType` (`ts/types/EmbeddedContact.std.ts`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SharedContact {
@@ -64,6 +69,22 @@ pub struct SharedContact {
 }
 
 impl SharedContact {
+    /// The numbers to show: contacts kept before the limit can have more
+    /// (Desktop's `ContactDetail`).
+    pub fn shown_numbers(&self) -> &[ContactMethod] {
+        &self.numbers[..self.numbers.len().min(MAX_CONTACT_FIELD_ENTRIES)]
+    }
+
+    /// The emails to show, as [`Self::shown_numbers`].
+    pub fn shown_emails(&self) -> &[ContactMethod] {
+        &self.emails[..self.emails.len().min(MAX_CONTACT_FIELD_ENTRIES)]
+    }
+
+    /// The addresses to show, as [`Self::shown_numbers`].
+    pub fn shown_addresses(&self) -> &[PostalAddress] {
+        &self.addresses[..self.addresses.len().min(MAX_CONTACT_FIELD_ENTRIES)]
+    }
+
     /// Desktop's `getFullName`: given and family name, combined; or, when
     /// the name has a prefix, middle name or suffix, all five in order.
     pub fn display_name(&self) -> Option<String> {

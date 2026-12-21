@@ -126,13 +126,13 @@ pub fn open_detail(state: Entity<AppState>, contact: SharedContact, window: &mut
         let entry = resolve(&contact, state.read(cx));
         let in_call = state.read(cx).call.is_some();
         let mut fields: Vec<AnyElement> = Vec::new();
-        for number in &contact.numbers {
+        for number in contact.shown_numbers() {
             fields.push(detail_item(phone_label(number), SharedString::from(number.value.clone()), palette));
         }
-        for email in &contact.emails {
+        for email in contact.shown_emails() {
             fields.push(detail_item(email_label(email), SharedString::from(email.value.clone()), palette));
         }
-        for address in &contact.addresses {
+        for address in contact.shown_addresses() {
             let lines = div().flex().flex_col().children(address_lines(address).into_iter().map(|l| div().child(l)));
             fields.push(detail_item(address_label(address), lines, palette));
         }

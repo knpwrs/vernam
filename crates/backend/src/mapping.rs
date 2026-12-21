@@ -1570,6 +1570,14 @@ pub fn message_content(dm: &DataMessage) -> Option<(signal_store::MessageContent
                 .collect()
         };
         let image = contact.avatar.as_ref().and_then(|a| a.avatar.clone());
+        // Desktop keeps the first 100 of each (`limitContactFieldEntries`,
+        // commit 9da99c88).
+        let limited = |field: &str, count: usize| {
+            if count > signal_store::MAX_CONTACT_FIELD_ENTRIES {
+                tracing::warn!(field, count, "too many shared contact entries");
+            }
+            signal_store::MAX_CONTACT_FIELD_ENTRIES
+        };
         let shared = signal_store::SharedContact {
             given_name: name.given_name.unwrap_or_default(),
             family_name: name.family_name.unwrap_or_default(),
@@ -1585,11 +1593,26 @@ pub fn message_content(dm: &DataMessage) -> Option<(signal_store::MessageContent
             signal_nickname_given: contact.nickname.as_ref().and_then(|n| n.given.clone()).unwrap_or_default(),
             signal_nickname_family: contact.nickname.as_ref().and_then(|n| n.family.clone()).unwrap_or_default(),
             note: text(&contact.note),
-            numbers: methods(contact.number.iter().map(|p| (p.value.clone(), p.r#type, p.label.clone())).collect()),
-            emails: methods(contact.email.iter().map(|e| (e.value.clone(), e.r#type, e.label.clone())).collect()),
+            numbers: methods(
+                contact
+                    .number
+                    .iter()
+                    .take(limited("number", contact.number.len()))
+                    .map(|p| (p.value.clone(), p.r#type, p.label.clone()))
+                    .collect(),
+            ),
+            emails: methods(
+                contact
+                    .email
+                    .iter()
+                    .take(limited("email", contact.email.len()))
+                    .map(|e| (e.value.clone(), e.r#type, e.label.clone()))
+                    .collect(),
+            ),
             addresses: contact
                 .address
                 .iter()
+                .take(limited("address", contact.address.len()))
                 .map(|a| signal_store::PostalAddress {
                     kind: signal_store::AddressKind::from_wire(a.r#type),
                     label: text(&a.label),

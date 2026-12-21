@@ -434,9 +434,9 @@ fn content_rows(laid: &mut Laid, message: &Message, content: &MessageContent, wi
                 push_wrapped(laid, &[(organization.clone(), dim)], width);
             }
             let mut fields: Vec<(String, String)> = Vec::new();
-            fields.extend(contact.numbers.iter().map(|n| (text::phone_label(n), n.value.clone())));
-            fields.extend(contact.emails.iter().map(|e| (text::email_label(e), e.value.clone())));
-            fields.extend(contact.addresses.iter().map(|a| (text::address_label(a), text::address_lines(a).join(", "))));
+            fields.extend(contact.shown_numbers().iter().map(|n| (text::phone_label(n), n.value.clone())));
+            fields.extend(contact.shown_emails().iter().map(|e| (text::email_label(e), e.value.clone())));
+            fields.extend(contact.shown_addresses().iter().map(|a| (text::address_label(a), text::address_lines(a).join(", "))));
             fields.extend(contact.display_nickname().map(|n| ("Nickname".to_owned(), n)));
             fields.extend(contact.note.clone().filter(|n| !n.is_empty()).map(|n| ("Notes".to_owned(), n)));
             for (label, value) in fields {

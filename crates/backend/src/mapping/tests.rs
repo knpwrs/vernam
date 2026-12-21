@@ -1778,6 +1778,29 @@ fn shared_contacts_go_as_desktop_sends_them() {
     assert_eq!((bare.name, bare.nickname, bare.aci_binary, bare.note), (None, None, None, None));
 }
 
+/// Desktop keeps the first 100 numbers, emails and addresses of a shared
+/// contact (commit 9da99c88), and shows no more of one kept before that.
+#[test]
+fn shared_contacts_keep_at_most_100_of_each() {
+    use presage::proto::data_message::contact::{Email, Phone, PostalAddress};
+    let phone = |n: usize| Phone { value: Some(format!("+1555010{n:04}")), ..Default::default() };
+    let email = |n: usize| Email { value: Some(format!("{n}@example.com")), ..Default::default() };
+    let address = |n: usize| PostalAddress { street: Some(format!("{n} Main St")), ..Default::default() };
+    let proto = data_message::Contact {
+        number: (0..150).map(phone).collect(),
+        email: (0..101).map(email).collect(),
+        address: (0..100).map(address).collect(),
+        ..Default::default()
+    };
+    let dm = DataMessage { contact: vec![proto], timestamp: Some(100), ..Default::default() };
+    let Some((signal_store::MessageContent::Contact(contact), _)) = message_content(&dm) else { panic!() };
+    assert_eq!((contact.numbers.len(), contact.emails.len(), contact.addresses.len()), (100, 100, 100));
+    assert_eq!(contact.numbers[99].value, "+15550100099");
+    let old = signal_store::SharedContact { numbers: [contact.numbers.clone(), contact.numbers.clone()].concat(), ..*contact };
+    assert_eq!(old.shown_numbers().len(), 100);
+    assert_eq!(old.shown_emails().len(), 100);
+}
+
 #[test]
 fn payments_map_as_desktops_process_payment() {
     use data_message::payment::{Activation, Item, Notification, activation};
