@@ -260,3 +260,9 @@ this revision on 2026-11-05. Changes:
   decrypt is dropped with a warning, in a group's state and in a change,
   as Desktop's `decryptGroupState` and `decryptGroupChange` (commit
   0188b0d3). Upstream failed the whole group.
+- `src/cipher.rs`: which identity key a message was decrypted under, on an
+  archived session too, is kept by server GUID for the newest 256 envelopes
+  to each of our service ids, and taken once with
+  `cipher::take_received_identity` (Desktop commit 56043622). Upstream
+  leaves it to the store's `record_received_identity`, which
+  presage-store-sqlite (not vendored) doesn't implement.

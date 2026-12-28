@@ -7,7 +7,8 @@ use libsignal_protocol::{
     group_decrypt, message_decrypt_prekey, message_decrypt_signal, Aci,
     message_encrypt, process_sender_key_distribution_message,
     sealed_sender_decrypt_to_usmc, sealed_sender_encrypt,
-    CiphertextMessageType, DeviceId, IdentityKeyStore, KyberPreKeyStore,
+    CiphertextMessageType, DeviceId, Direction, IdentityChange, IdentityKey,
+    IdentityKeyPair, IdentityKeyStore, KyberPreKeyStore,
     PlaintextContent, Pni, PreKeySignalMessage, PreKeyStore, ProtocolAddress,
     ProtocolStore, PublicKey, SealedSenderDecryptionResult, SenderCertificate,
     SenderKeyDistributionMessage, SenderKeyStore, ServiceId, SessionNotFound,
@@ -60,6 +61,124 @@ pub fn take_report_spam_token(server_guid: Uuid) -> Option<Vec<u8>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let index = tokens.iter().position(|(guid, _)| *guid == server_guid)?;
     tokens.remove(index).map(|(_, token)| token)
+}
+
+/// signal-gpui: the identity keys recently decrypted envelopes came under:
+/// which of our service ids (with the device) it was for, its server GUID,
+/// and the key. Kept apart from [`Metadata`] as [`REPORT_SPAM_TOKENS`] is.
+static RECEIVED_IDENTITIES: std::sync::Mutex<
+    std::collections::VecDeque<(ProtocolAddress, Uuid, IdentityKey)>,
+> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// How many identities [`take_received_identity`] can still find for each of
+/// our service ids, so that one account's backlog can't push out another's.
+pub const RECEIVED_IDENTITIES_KEPT: usize = 256;
+
+fn keep_received_identity(
+    ours: &ProtocolAddress,
+    server_guid: Uuid,
+    identity: IdentityKey,
+) {
+    let mut identities = RECEIVED_IDENTITIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    identities.retain(|(_, guid, _)| *guid != server_guid);
+    if identities.iter().filter(|(to, ..)| to == ours).count()
+        >= RECEIVED_IDENTITIES_KEPT
+    {
+        if let Some(oldest) = identities.iter().position(|(to, ..)| to == ours)
+        {
+            identities.remove(oldest);
+        }
+    }
+    identities.push_back((ours.clone(), server_guid, identity));
+}
+
+/// The identity key of the session the envelope with this server GUID was
+/// decrypted on (once: it's forgotten as it's taken). On an archived session
+/// it can be one that has been replaced since. `None` for an envelope that
+/// used no session, such as a sender key message.
+pub fn take_received_identity(server_guid: Uuid) -> Option<IdentityKey> {
+    let mut identities = RECEIVED_IDENTITIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let index = identities
+        .iter()
+        .position(|(_, guid, _)| *guid == server_guid)?;
+    identities.remove(index).map(|(.., identity)| identity)
+}
+
+/// signal-gpui: an identity store that notes the key libsignal passes to
+/// `save_identity` (the active session's) or `record_received_identity` (an
+/// archived one's) for a message; each successful decrypt calls exactly one. presage-store-sqlite (not vendored) doesn't
+/// implement the second, whose default does nothing.
+pub struct IdentityWatcher<S> {
+    pub store: S,
+    pub received: Option<IdentityKey>,
+}
+
+impl<S> IdentityWatcher<S> {
+    pub fn new(store: S) -> Self {
+        Self {
+            store,
+            received: None,
+        }
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl<S: IdentityKeyStore> IdentityKeyStore for IdentityWatcher<S> {
+    async fn get_identity_key_pair(
+        &self,
+    ) -> Result<IdentityKeyPair, SignalProtocolError> {
+        self.store.get_identity_key_pair().await
+    }
+
+    async fn get_local_registration_id(
+        &self,
+    ) -> Result<u32, SignalProtocolError> {
+        self.store.get_local_registration_id().await
+    }
+
+    async fn save_identity(
+        &mut self,
+        address: &ProtocolAddress,
+        identity: &IdentityKey,
+    ) -> Result<IdentityChange, SignalProtocolError> {
+        let change = self.store.save_identity(address, identity).await?;
+        self.received = Some(*identity);
+        Ok(change)
+    }
+
+    async fn is_trusted_identity(
+        &self,
+        address: &ProtocolAddress,
+        identity: &IdentityKey,
+        direction: Direction,
+    ) -> Result<bool, SignalProtocolError> {
+        self.store
+            .is_trusted_identity(address, identity, direction)
+            .await
+    }
+
+    async fn get_identity(
+        &self,
+        address: &ProtocolAddress,
+    ) -> Result<Option<IdentityKey>, SignalProtocolError> {
+        self.store.get_identity(address).await
+    }
+
+    async fn record_received_identity(
+        &mut self,
+        address: &ProtocolAddress,
+        identity: &IdentityKey,
+    ) -> Result<(), SignalProtocolError> {
+        self.store
+            .record_received_identity(address, identity)
+            .await?;
+        self.received = Some(*identity);
+        Ok(())
+    }
 }
 
 /// Decrypts incoming messages and encrypts outgoing messages.
@@ -431,6 +550,8 @@ where
             needs_receipt: bool,
         }
 
+        let mut identities = IdentityWatcher::new(self.protocol_store.clone());
+
         use crate::proto::envelope::Type;
         let parts = match envelope.r#type() {
             Type::PrekeyMessage => {
@@ -450,7 +571,7 @@ where
                     &sender,
                     &self.local_address,
                     &mut self.protocol_store.clone(),
-                    &mut self.protocol_store.clone(),
+                    &mut identities,
                     &mut self.protocol_store.clone(),
                     &self.protocol_store.clone(),
                     &mut self.protocol_store.clone(),
@@ -513,7 +634,7 @@ where
                     &sender,
                     &self.local_address,
                     &mut self.protocol_store.clone(),
-                    &mut self.protocol_store.clone(),
+                    &mut identities,
                     csprng,
                 )
                 .await?
@@ -550,7 +671,7 @@ where
                     Timestamp::from_epoch_millis(envelope.client_timestamp()),
                     None,
                     self.local_address.clone(),
-                    &mut self.protocol_store.clone(),
+                    &mut identities,
                     &mut self.protocol_store.clone(),
                     &mut self.protocol_store.clone(),
                     &mut self.protocol_store.clone(),
@@ -604,6 +725,11 @@ where
                 });
             },
         };
+
+        if let (Some(guid), Some(identity)) = (server_guid, identities.received)
+        {
+            keep_received_identity(&self.local_address, guid, identity);
+        }
 
         let message = crate::proto::Content::decode(parts.data.as_slice())?;
         let pni_verified = if let Some(msg) = &message.pni_signature_message {
@@ -1015,5 +1141,31 @@ mod report_spam_token_tests {
         }
         assert_eq!(take_report_spam_token(first), None);
         assert_eq!(take_report_spam_token(Uuid::from_u128(1000)), Some(vec![3]));
+    }
+}
+
+#[cfg(test)]
+mod received_identity_tests {
+    use super::*;
+
+    #[test]
+    fn identities_are_taken_once_and_the_oldest_go_first() {
+        let key = *IdentityKeyPair::generate(&mut rng()).identity_key();
+        let address = |name: &str| {
+            ProtocolAddress::new(name.into(), *crate::push_service::DEFAULT_DEVICE_ID)
+        };
+        let (ours, another) = (address("ours"), address("another"));
+        let (first, theirs) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        keep_received_identity(&ours, first, key);
+        assert_eq!(take_received_identity(first), Some(key));
+        assert_eq!(take_received_identity(first), None);
+        keep_received_identity(&another, theirs, key);
+        keep_received_identity(&ours, first, key);
+        for n in 0..RECEIVED_IDENTITIES_KEPT as u128 {
+            keep_received_identity(&ours, Uuid::from_u128(1000 + n), key);
+        }
+        assert_eq!(take_received_identity(first), None);
+        assert_eq!(take_received_identity(Uuid::from_u128(1000)), Some(key));
+        assert_eq!(take_received_identity(theirs), Some(key));
     }
 }

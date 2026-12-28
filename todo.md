@@ -146,16 +146,18 @@ Vernam is on libsignal 0.108.8, and Signal Desktop 8.41.0-alpha.1 on
 
 ## Key changes on archived sessions
 
-Not done. Desktop 8.42 shows "safety number changed" for a message that
-decrypts on an archived session whose identity key differs from the one
-we trust (commit 56043622): libsignal 0.108.8 calls
-`IdentityKeyStore::record_received_identity` for it, and Desktop's store
-records the key change. presage-store-sqlite, a git dependency rather
-than a vendored one, doesn't implement that method, so libsignal's default
-does nothing. Our notices come from `check_identity` in the backend,
-which compares the store's trusted key with the last one it saw, so the
-trusted key stays the same and such a message shows no notice. It needs
-the method in the store, and a way for the backend to hear of the key.
+Done as Desktop 8.42 does (commit 56043622): a message that decrypts on
+an archived session under a key other than the one we trust shows "safety
+number changed", and so does the next one back on the trusted key.
+libsignal reports such a key through
+`IdentityKeyStore::record_received_identity`, which presage-store-sqlite (a
+git dependency rather than a vendored one) doesn't implement, so the
+vendored libsignal-service watches for the call and `check_identity` takes
+the key by the envelope's server GUID. One difference: Desktop also shows
+the second notice when we send to them, and here it waits for their next
+message. A message with nothing in it but a sender key never leaves presage's
+receive loop, so one of those under an old key shows no notice. Tested with
+libsignal's own sessions; not seen on a real account.
 
 ## Attachments in transferred history
 

@@ -26,6 +26,8 @@ mod profile;
 mod challenge;
 mod alerts;
 mod receipts;
+#[cfg(test)]
+mod received_identity_tests;
 mod session_reset;
 mod settings;
 mod share_contact;
@@ -144,6 +146,13 @@ pub(crate) const SETTING_VERIFIED: &str = "verified.";
 /// `identity.<ACI>`: their identity key (hex) as last seen, to notice a
 /// change.
 pub(crate) const SETTING_IDENTITY: &str = "identity.";
+/// `identity_received.<ACI>`: the identity key (hex) their last message came
+/// under, only while that isn't the one we trust (Desktop's
+/// `lastReceivedPublicKey`, commit 56043622).
+const SETTING_IDENTITY_RECEIVED: &str = "identity_received.";
+/// How many messages' keys are kept for each person while they can't be
+/// recorded.
+const IDENTITIES_DUE: usize = 8;
 
 /// Whether an attachment is fetched whole as soon as it arrives: as the
 /// media auto-download choices say (Data usage), under the limit.
@@ -183,6 +192,71 @@ struct Telling {
 impl From<Vec<String>> for Telling {
     fn from(extra: Vec<String>) -> Self {
         Self { extra, delete_data: None }
+    }
+}
+
+/// Someone's identity keys (hex) as last seen (`Actor::check_identity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IdentitySeen {
+    /// The one we trust.
+    trusted: String,
+    /// The one their last message came under, when it's another.
+    received: Option<String>,
+}
+
+impl IdentitySeen {
+    /// What's seen after a message, with `trusted` the key we trust now, and
+    /// how many times the key changed on the way. `received` is the key the
+    /// message came under: another than `trusted` on an archived session, or
+    /// on one with our phone number's identity, whose keys presage keeps
+    /// apart. `None` for a message that used no session.
+    fn next(previous: Option<&Self>, trusted: String, received: Option<String>) -> (Self, usize) {
+        let replaced = previous.is_some_and(|p| p.trusted != trusted);
+        // A key they were already seen under has had its notice.
+        let seen = previous.is_some_and(|p| p.received.as_ref() == Some(&trusted));
+        // A new trusted key clears the last received one, as Desktop does.
+        let last = previous.filter(|_| !replaced).and_then(|p| p.received.clone());
+        let now = match received {
+            None => last.clone(),
+            Some(key) => Some(key).filter(|key| *key != trusted),
+        };
+        let notices = usize::from(replaced && !seen) + usize::from(now != last);
+        (Self { trusted, received: now }, notices)
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::IdentitySeen;
+
+    /// Desktop's `recordReceivedIdentity` tests
+    /// (`ts/test-electron/SignalProtocolStore_test.preload.ts`).
+    #[test]
+    fn a_retired_key_is_one_change_and_so_is_coming_back() {
+        let step = |seen: &mut Option<IdentitySeen>, trusted: &str, received: Option<&str>| {
+            let (next, notices) = IdentitySeen::next(seen.as_ref(), trusted.into(), received.map(str::to_owned));
+            *seen = Some(next);
+            notices
+        };
+        let mut seen = None;
+        assert_eq!(step(&mut seen, "new", Some("new")), 0, "the first key is just noted");
+        assert_eq!(step(&mut seen, "new", Some("new")), 0, "an archived session under the same key");
+        assert_eq!(step(&mut seen, "new", Some("old")), 1);
+        assert_eq!(step(&mut seen, "new", Some("old")), 0, "once");
+        assert_eq!(step(&mut seen, "new", None), 0, "a sender key message says nothing");
+        assert_eq!(step(&mut seen, "new", Some("new")), 1, "back on the trusted key");
+        assert_eq!(step(&mut seen, "new", Some("new")), 0);
+        // Replaced after a retired key: one change, and that key is forgotten.
+        assert_eq!(step(&mut seen, "new", Some("old")), 1);
+        assert_eq!(step(&mut seen, "newer", Some("newer")), 1);
+        assert_eq!(seen, Some(IdentitySeen { trusted: "newer".into(), received: None }));
+        // Replaced while sending, then a late message under the one before.
+        assert_eq!(step(&mut seen, "newest", Some("newer")), 2);
+        // A new key first seen with our phone number's identity, then trusted.
+        let mut seen = Some(IdentitySeen { trusted: "one".into(), received: None });
+        assert_eq!(step(&mut seen, "one", Some("two")), 1);
+        assert_eq!(step(&mut seen, "two", Some("two")), 0, "the same change");
+        assert_eq!(seen, Some(IdentitySeen { trusted: "two".into(), received: None }));
     }
 }
 
@@ -550,8 +624,12 @@ struct Actor {
     call_sends: mpsc::UnboundedSender<(Aci, presage::proto::CallMessage)>,
     /// The call's video frames, shared with the UI.
     video: crate::CallVideo,
-    /// Identity keys (hex) seen this session, ahead of `SETTING_IDENTITY`.
-    identities_seen: RefCell<HashMap<String, String>>,
+    /// Identity keys seen this session, ahead of `SETTING_IDENTITY` and
+    /// `SETTING_IDENTITY_RECEIVED`.
+    identities_seen: RefCell<HashMap<String, IdentitySeen>>,
+    /// By service id, what `check_identity` couldn't record yet, oldest
+    /// first.
+    identities_due: RefCell<HashMap<String, std::collections::VecDeque<Option<String>>>>,
     /// A later batch of profile photo checks is scheduled.
     avatar_batch_pending: std::cell::Cell<bool>,
     /// Favorite stickers' own downloads (`sticker_favorites.rs`).
@@ -698,6 +776,7 @@ pub(crate) async fn run(
         view_once_expiry_task: RefCell::new(None),
         view_once_expiry: tokio::sync::Notify::new(),
         identities_seen: RefCell::default(),
+        identities_due: RefCell::default(),
         calls: RefCell::new(None),
         call: RefCell::new(None),
         group_call: RefCell::new(None),
@@ -1307,7 +1386,8 @@ impl Actor {
                 info!("linked as secondary device");
                 // A fresh link may be a different account: start from a clean slate.
                 self.identities_seen.borrow_mut().clear();
-        if let Err(error) = self.db.clear().await {
+                self.identities_due.borrow_mut().clear();
+                if let Err(error) = self.db.clear().await {
                     self.error("failed to reset app database", error);
                 }
                 self.titled.borrow_mut().clear();
@@ -1360,6 +1440,7 @@ impl Actor {
             warn!(%error, "failed to clear presage registration");
         }
         self.identities_seen.borrow_mut().clear();
+        self.identities_due.borrow_mut().clear();
         if let Err(error) = self.db.clear().await {
             warn!(%error, "failed to clear app database");
         }
@@ -1493,7 +1574,7 @@ impl Actor {
                 let sender = content.metadata.sender.service_id_string();
                 if sender != self_aci {
                     let _phase = self.phase("identity");
-                    self.check_identity(&sender).await;
+                    self.check_identity(&sender, content.metadata.server_guid).await;
                     self.keep_reporting_token(&sender, content.metadata.server_guid).await;
                 }
                 // The phone's keys (Desktop's `onKeysSync`): presage keeps
@@ -6178,30 +6259,79 @@ impl Actor {
     /// Desktop's "Your safety number with … has changed": when someone's
     /// identity key differs from the one last seen, a notice goes in their
     /// 1:1 chat and every group we share. The first key seen is just noted.
-    async fn check_identity(&self, sid: &str) {
-        let Some(aci) = Aci::parse_from_service_id_string(sid) else { return };
+    /// A message on an archived session can come under a key they've since
+    /// replaced: that's a notice too, and another once they're back on the
+    /// key we trust, which never changes for it (Desktop's
+    /// `recordReceivedIdentity` and `#noteReceivedIdentityKey`,
+    /// `ts/SignalProtocolStore.preload.ts`, commit 56043622). Desktop also
+    /// counts our sending to them as being back; here it waits for their next
+    /// message, as every identity check does.
+    async fn check_identity(&self, sid: &str, server_guid: Option<presage::libsignal_service::prelude::Uuid>) {
+        use presage::libsignal_service::cipher::take_received_identity;
+        let received = server_guid.and_then(take_received_identity).map(|key| hex::encode(key.serialize()));
+        // Those a failure kept from being recorded come first: a key on an
+        // archived session isn't seen again with the next message.
+        let mut due = self.identities_due.borrow_mut().remove(sid).unwrap_or_default();
+        due.push_back(received);
+        while let Some(received) = due.front() {
+            if !self.record_identity(sid, received.clone()).await {
+                while due.len() > IDENTITIES_DUE {
+                    due.pop_front();
+                }
+                self.identities_due.borrow_mut().insert(sid.to_owned(), due);
+                return;
+            }
+            due.pop_front();
+        }
+    }
+
+    /// `check_identity` for one message; `false` if it has to be done again.
+    async fn record_identity(&self, sid: &str, received: Option<String>) -> bool {
+        let Some(aci) = Aci::parse_from_service_id_string(sid) else { return true };
         let store = presage::store::Store::aci_protocol_store(&self.store);
-        let Ok(device) = DeviceId::new(1) else { return };
-        let Ok(Some(key)) = store.get_identity(&ProtocolAddress::new(aci.service_id_string(), device)).await else { return };
+        let Ok(device) = DeviceId::new(1) else { return true };
+        let key = match store.get_identity(&ProtocolAddress::new(aci.service_id_string(), device)).await {
+            Ok(Some(key)) => key,
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
         let key = hex::encode(key.serialize());
-        if self.identities_seen.borrow().get(sid) == Some(&key) {
-            return;
+        let (setting, setting_received) = (format!("{SETTING_IDENTITY}{sid}"), format!("{SETTING_IDENTITY_RECEIVED}{sid}"));
+        let cached = self.identities_seen.borrow().get(sid).cloned();
+        let previous = match cached {
+            Some(seen) => Some(seen),
+            None => {
+                // A read that failed isn't "no key": compare again next message.
+                let Ok(trusted) = self.db.setting(&setting).await else { return false };
+                let Ok(received) = self.db.setting(&setting_received).await else { return false };
+                trusted.filter(|k| !k.is_empty()).map(|trusted| IdentitySeen { trusted, received: received.filter(|k| !k.is_empty()) })
+            }
+        };
+        let (seen, notices) = IdentitySeen::next(previous.as_ref(), key, received);
+        if previous.as_ref() == Some(&seen) {
+            self.identities_seen.borrow_mut().insert(sid.to_owned(), seen);
+            return true;
         }
-        let setting = format!("{SETTING_IDENTITY}{sid}");
-        // A read that failed isn't "no key": compare again next message.
-        let Ok(previous) = self.db.setting(&setting).await else { return };
-        if previous.as_deref() == Some(key.as_str()) {
-            self.identities_seen.borrow_mut().insert(sid.to_owned(), key);
-            return;
+        for _ in 0..notices {
+            if !self.add_safety_notices(sid).await {
+                // Not recorded: the next message tries again.
+                return false;
+            }
         }
-        if previous.as_deref().is_some_and(|p| !p.is_empty()) && !self.add_safety_notices(sid).await {
-            // Not recorded: the next message tries again.
-            return;
+        let saved_received = match &seen.received {
+            Some(key) => self.db.set_setting(&setting_received, key).await,
+            None => self.db.remove_setting(&setting_received).await,
+        };
+        if let Err(error) = saved_received {
+            self.error("failed to record an identity key", error);
+            return false;
         }
-        if let Err(error) = self.db.set_setting(&setting, &key).await {
-            return self.error("failed to record an identity key", error);
+        if let Err(error) = self.db.set_setting(&setting, &seen.trusted).await {
+            self.error("failed to record an identity key", error);
+            return false;
         }
-        self.identities_seen.borrow_mut().insert(sid.to_owned(), key);
+        self.identities_seen.borrow_mut().insert(sid.to_owned(), seen);
+        true
     }
 
     /// The safety-number-changed notice in their 1:1 chat and the groups we
