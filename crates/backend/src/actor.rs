@@ -1,6 +1,7 @@
 //! The backend actor: owns the presage manager and applies incoming content to
 //! the app database. Runs on a `LocalSet` because presage's futures are `!Send`.
 
+mod backfill;
 mod call_log;
 mod catch_up;
 mod chat_folders;
@@ -262,6 +263,9 @@ mod identity_tests {
 
 /// Outbound work, processed one at a time so sessions are never ratcheted concurrently.
 enum Outbound {
+    /// Asks our phone for a message's files (`backfill.rs`); it has a while
+    /// to answer once this went.
+    Backfill { body: SyncMessage, message_id: i64, request: u64 },
     /// Empties presage's copy of a group we ended and deleted, after what
     /// tells its members has gone.
     ForgetGroup { key: [u8; 32] },
@@ -358,6 +362,8 @@ enum LongTextTry {
     First,
     /// "Download Full Message" was clicked.
     Asked,
+    /// Our phone, asked for it, uploaded it again.
+    Backfilled,
     /// A retry after a failure, scheduled for this time.
     Scheduled(i64),
 }
@@ -669,6 +675,8 @@ struct Actor {
     /// Long texts with a retry scheduled, and its time (only the newest
     /// counts).
     long_text_retries: RefCell<HashMap<i64, i64>>,
+    /// Files our phone was asked to upload again (`backfill.rs`).
+    backfills: RefCell<backfill::Requests>,
     /// Our poll votes still sending when the app last quit were queued again.
     poll_votes_resumed: RefCell<bool>,
     /// Tries kept group changes again (`group_updates.rs`).
@@ -805,6 +813,7 @@ pub(crate) async fn run(
         account_record_read: Default::default(),
         long_texts_resumed: RefCell::new(false),
         long_text_retries: RefCell::default(),
+        backfills: RefCell::default(),
         poll_votes_resumed: RefCell::new(false),
         group_updates_wake: tokio::sync::Notify::new(),
         backup_media: Default::default(),
@@ -1200,14 +1209,14 @@ impl Actor {
                 Command::DeleteForEveryone { message_id } => self.delete_for_everyone(message_id).await,
                 Command::RetryDeleteForEveryone { message_id } => self.retry_delete_for_everyone(message_id).await,
                 Command::FetchAttachment { message_id, index } => {
-                    self.fetch_attachment(message_id, index).await
+                    self.fetch_attachment(message_id, index, true).await
                 }
                 Command::FetchAttachments { message_id } => {
                     let Some(message) = self.db.message(message_id).await.ok().flatten() else { return };
                     let missing: Vec<usize> =
                         message.attachments.iter().enumerate().filter(|(_, a)| a.local_path.is_none()).map(|(i, _)| i).collect();
                     for index in missing {
-                        self.clone().fetch_attachment(message_id, index).await;
+                        self.fetch_attachment(message_id, index, true).await;
                     }
                 }
                 Command::OpenViewOnce { message_id } => self.open_view_once(message_id).await,
@@ -1387,6 +1396,7 @@ impl Actor {
                 // A fresh link may be a different account: start from a clean slate.
                 self.identities_seen.borrow_mut().clear();
                 self.identities_due.borrow_mut().clear();
+                self.backfills.borrow_mut().clear();
                 if let Err(error) = self.db.clear().await {
                     self.error("failed to reset app database", error);
                 }
@@ -1441,6 +1451,7 @@ impl Actor {
         }
         self.identities_seen.borrow_mut().clear();
         self.identities_due.borrow_mut().clear();
+        self.backfills.borrow_mut().clear();
         if let Err(error) = self.db.clear().await {
             warn!(%error, "failed to clear app database");
         }
@@ -1924,7 +1935,9 @@ impl Actor {
                             let conversation = conversation.clone();
                             self.spawn_auto_download(async move {
                                 if !this.has_file(id, sent_at, catch_up::File::Attachment(index)).await {
-                                    this.download(&manager, conversation, id, sent_at, index, &pointer, sticker).await
+                                    if let Err(error) = this.download(&manager, conversation, id, sent_at, index, &pointer, sticker).await {
+                                        this.error("failed to download attachment", format!("{error:#}"));
+                                    }
                                 }
                             });
                         }
@@ -2100,6 +2113,9 @@ impl Actor {
             }
             Action::PollVote { .. } | Action::PollEnd { .. } => {
                 self.modify(manager, action).await;
+            }
+            Action::BackfillAnswer { thread, author, sent_at, answer } => {
+                self.on_backfill_answer(manager, thread, author, sent_at, answer).await;
             }
             Action::MessageRequestResponse { thread, response, at } => {
                 self.apply_message_request_sync(manager, thread, response, at).await;
@@ -5625,6 +5641,7 @@ impl Actor {
                         self.send_poll_vote(None, message, vote_count, attempt).await;
                     }
                     Outbound::ForgetGroup { key } => self.forget_group(key).await,
+                    Outbound::Backfill { message_id, request, .. } => self.await_backfill(message_id, request),
                     _ => {}
                 }
                 continue;
@@ -5776,6 +5793,14 @@ impl Actor {
                     if let Err(error) = manager.send_message(me, body, self.next_timestamp() as u64).await {
                         warn!(%error, "failed to send sync message");
                     }
+                }
+                Outbound::Backfill { body, message_id, request } => {
+                    if let Some(me) = ServiceId::parse_from_service_id_string(&self.self_aci())
+                        && let Err(error) = manager.send_message(me, body, self.next_timestamp() as u64).await
+                    {
+                        warn!(%error, "failed to ask the phone for an attachment");
+                    }
+                    self.await_backfill(message_id, request);
                 }
                 Outbound::To { recipient, body, what } => {
                     let Some(to) = ServiceId::parse_from_service_id_string(&recipient) else { continue };
@@ -6455,13 +6480,16 @@ impl Actor {
         Some((sticker.pack_id.clone().filter(|i| i.len() == 16)?, sticker.pack_key.clone().filter(|k| k.len() == 32)?))
     }
 
-    async fn fetch_attachment(self: Rc<Self>, message_id: i64, index: usize) {
+    /// Downloads an attachment. `asked`: someone clicked for it (Desktop's
+    /// `isManualDownload`), so one gone from the server is asked for from our
+    /// phone.
+    async fn fetch_attachment(self: &Rc<Self>, message_id: i64, index: usize, asked: bool) {
         let Some(manager) = self.manager() else { return };
         let Some(message) = self.db.message(message_id).await.ok().flatten() else { return };
         // From transferred history: no stored message, but its locator.
         if let Some(meta) = message.attachments.get(index).filter(|a| a.remote.is_some()) {
             if let Err(error) = self.download_remote(&manager, &message.conversation_id, message_id, message.sent_at, index, meta).await {
-                self.error("couldn't download the attachment", format!("{error:#}"));
+                self.fetch_failed(&manager, &message, index, asked, error).await;
                 // Desktop falls back to the backup thumbnail.
                 if let Err(error) = self.fetch_thumbnail(&manager, &message, index, meta).await {
                     debug!(error = %format!("{error:#}"), "backup thumbnail download failed");
@@ -6481,7 +6509,7 @@ impl Actor {
         };
         let content = match manager.store().message(&thread, message.sent_at as u64).await {
             Ok(Some(content)) => content,
-            Ok(None) => return self.error("attachment unavailable", "original message not found"),
+            Ok(None) => return self.fetch_failed(&manager, &message, index, asked, crate::history::Gone("original message not found").into()).await,
             Err(error) => return self.error("attachment unavailable", error),
         };
         // A sticker's image is the message's sticker, not one of its
@@ -6492,9 +6520,25 @@ impl Actor {
             false => mapping::normal_attachments(dm).nth(index).cloned(),
         });
         let Some(pointer) = pointer else {
-            return self.error("attachment unavailable", "no such attachment");
+            return self.fetch_failed(&manager, &message, index, asked, crate::history::Gone("no such attachment").into()).await;
         };
-        self.download(&manager, message.conversation_id, message_id, message.sent_at, index, &pointer, sticker).await;
+        let conversation = message.conversation_id.clone();
+        if let Err(error) = self.download(&manager, conversation, message_id, message.sent_at, index, &pointer, sticker).await {
+            self.fetch_failed(&manager, &message, index, asked, error).await;
+        }
+    }
+
+    /// `fetch_attachment` failed. One someone asked for that's gone from
+    /// Signal's servers is asked for from our phone when it can be; anything
+    /// else says why.
+    async fn fetch_failed(self: &Rc<Self>, manager: &SignalManager, message: &Message, index: usize, asked: bool, error: anyhow::Error) {
+        if asked
+            && error.is::<crate::history::Gone>()
+            && self.request_backfill(manager, message, backfill::Wanted::Attachment(index)).await
+        {
+            return;
+        }
+        self.error("couldn't download the attachment", format!("{error:#}"));
     }
 
     /// Notes that a message's whole text came as an attachment, and
@@ -6565,7 +6609,7 @@ impl Actor {
             return set_state(LongTextState::TooBig, 0, None).await;
         }
         // Asking starts the count again, as a new Desktop job does.
-        let attempts = if attempt == LongTextTry::Asked { 0 } else { long_text.attempts };
+        let attempts = if matches!(attempt, LongTextTry::Asked | LongTextTry::Backfilled) { 0 } else { long_text.attempts };
         if long_text.state != LongTextState::Downloading || long_text.retry_at.is_some() || attempts != long_text.attempts {
             set_state(LongTextState::Downloading, attempts, None).await;
         }
@@ -6573,7 +6617,19 @@ impl Actor {
             Ok(bytes) => bytes,
             Err(error) => {
                 let failures = attempts + 1;
-                let gone = error.downcast_ref::<crate::history::Gone>().is_some();
+                let gone = error.is::<crate::history::Gone>();
+                if gone && attempt == LongTextTry::Asked {
+                    // Still "Downloading", as Desktop leaves it pending.
+                    let Some(message) = self.db.message(message_id).await.ok().flatten() else { return };
+                    if self.request_backfill(manager, &message, backfill::Wanted::LongText).await {
+                        return;
+                    }
+                }
+                if attempt == LongTextTry::Backfilled {
+                    self.download_failed();
+                }
+                // The backup tier may yet have it, as Desktop tries it again.
+                let gone = gone && crate::backup_media::media_parts(&long_text.remote).is_none();
                 let retry_at = if gone { None } else { crate::long_text::retry_delay_ms(failures).map(|delay| now_millis() + delay) };
                 warn!(error = %format!("{error:#}"), failures, retry_at, "couldn't download a long text");
                 set_state(LongTextState::Failed, failures, retry_at).await;
@@ -6663,15 +6719,22 @@ impl Actor {
         index: usize,
         pointer: &AttachmentPointer,
         sticker: bool,
-    ) {
+    ) -> anyhow::Result<()> {
+        use presage::libsignal_service::push_service::ServiceError;
         // Too big to receive: left undownloaded, as Desktop leaves it.
         let size = pointer.size.map_or(0, u64::from);
         if crate::remote_config().attachment_too_big_to_receive(size, sticker) {
-            return info!(size, "not downloading an attachment over the receive limit");
+            info!(size, "not downloading an attachment over the receive limit");
+            return Ok(());
         }
         let bytes = match manager.get_attachment(pointer).await {
             Ok(bytes) => bytes,
-            Err(error) => return self.error("failed to download attachment", error),
+            Err(presage::Error::ServiceError(ServiceError::Http(error)))
+                if error.status().is_some_and(|status| crate::history::Gone::is(status, pointer.cdn_number())) =>
+            {
+                return Err(crate::history::Gone::EXPIRED.into());
+            }
+            Err(error) => anyhow::bail!("{error}"),
         };
         let ext = extension_for(pointer);
         let path = self
@@ -6681,13 +6744,11 @@ impl Actor {
             // Named for the message's time too: a download for a deleted
             // message whose id a newer one took never touches its file.
             .join(format!("{message_id}-{sent_at}-{index}.{ext}"));
-        if let Err(error) = tokio::fs::write(&path, &bytes).await {
-            return self.error("failed to save attachment", error);
-        }
+        tokio::fs::write(&path, &bytes).await.context("saving it")?;
         let file = path.clone();
         let path = path.to_string_lossy().into_owned();
-        match self.db.set_downloaded_attachment_path(message_id, sent_at, index, &path).await {
-            Ok(true) => {
+        match self.db.set_downloaded_attachment_path(message_id, sent_at, index, &path).await.context("recording it")? {
+            true => {
                 self.emit(Event::MessageChanged { conversation, message_id });
                 let shown = !sticker && pointer.width.is_some_and(|w| w > 0) && pointer.height.is_some_and(|h| h > 0);
                 let wanted = move |db: AppDb| saved_at(db, message_id, sent_at, index, path.clone());
@@ -6695,11 +6756,11 @@ impl Actor {
             }
             // Erased (a view-once message viewed elsewhere) or deleted
             // while it downloaded: the file isn't kept.
-            Ok(false) => {
+            false => {
                 let _ = tokio::fs::remove_file(&path).await;
             }
-            Err(error) => self.error("failed to record attachment", error),
         }
+        Ok(())
     }
 }
 
@@ -6708,7 +6769,8 @@ impl Actor {
     /// there's one to read, else (or when that fails) the transit tier, as
     /// Desktop's `downloadAttachment` tries them
     /// (`ts/util/downloadAttachment.preload.ts`). A failure gives every
-    /// tier's reason.
+    /// tier's reason, and is a [`crate::history::Gone`] when the transit
+    /// tier doesn't have it.
     async fn remote_bytes(&self, manager: &SignalManager, remote: &RemoteAttachment, size: u64) -> anyhow::Result<Vec<u8>> {
         let mut reasons = Vec::new();
         if crate::backup_media::media_parts(remote).is_some()
@@ -6722,15 +6784,16 @@ impl Actor {
                 }
             }
         }
-        if remote.cdn_key.is_some() {
+        let error = if remote.cdn_key.is_some() {
             match crate::history::download_attachment(manager, remote, size).await {
                 Ok(bytes) => return Ok(bytes),
-                Err(error) => reasons.push(format!("{error:#}")),
+                Err(error) => error,
             }
         } else {
-            reasons.push("it's only in your backup, which this device can't read".to_owned());
-        }
-        anyhow::bail!("{}", reasons.join("; "))
+            crate::history::Gone("it's only in your backup, which this device can't read").into()
+        };
+        // (Context keeps the error's type.)
+        Err(if reasons.is_empty() { error } else { error.context(reasons.join("; ")) })
     }
 
     /// A transferred image's or video's thumbnail from the backup tier,
@@ -6843,11 +6906,12 @@ impl Actor {
             .config
             .data_dir
             .join("attachments")
-            .join(format!("{message_id}-{index}.{}", extension_for(&pointer)));
+            .join(format!("{message_id}-{sent_at}-{index}.{}", extension_for(&pointer)));
         tokio::fs::write(&path, &bytes).await?;
         let saved = path.to_string_lossy().into_owned();
-        if !self.db.set_attachment_path(message_id, index, &saved).await? {
-            // Erased or deleted while it downloaded.
+        if !self.db.set_downloaded_attachment_path(message_id, sent_at, index, &saved).await? {
+            // Erased or deleted while it downloaded (another message can
+            // have its id by now).
             let _ = tokio::fs::remove_file(&path).await;
             return Ok(());
         }

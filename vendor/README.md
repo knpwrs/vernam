@@ -105,6 +105,8 @@ Changes:
   and `adminRemoveAndDelete` (f53f1eb3).
 - `src/manager/registered.rs`, `src/manager/confirmation.rs`: no `spqr`
   capability, as Desktop stopped sending it (commit 925660a1).
+- `src/manager/registered.rs`, `src/manager/confirmation.rs`: the
+  `attachmentBackfill` capability, as Desktop since commit 8aaebfe.
 - `src/manager/registered.rs`: `Manager::send_message_without_profile_key`
   sends a group update to someone outside the group without our profile key
   (Desktop commit fc51588a). `send_message` behaves as before.
@@ -260,6 +262,8 @@ this revision on 2026-11-05. Changes:
   decrypt is dropped with a warning, in a group's state and in a change,
   as Desktop's `decryptGroupState` and `decryptGroupChange` (commit
   0188b0d3). Upstream failed the whole group.
+- `src/push_service/linking.rs`: the `attachmentBackfill` capability is
+  advertised when linking (Desktop commit 8aaebfe).
 - `src/cipher.rs`: which identity key a message was decrypted under, on an
   archived session too, is kept by server GUID for the newest 256 envelopes
   to each of our service ids, and taken once with

@@ -1566,6 +1566,9 @@ impl App {
             | Event::GroupOpened { .. }
             | Event::GroupLinkFailed { .. }) => self.on_extra_event(event),
             Event::Error(error) => self.say(error),
+            Event::BackfillFailed(failure) => {
+                self.say(format!("{}. {}", signal_backend::BackfillFailure::TITLE, failure.text()));
+            }
             Event::CaptchaRequired => self.say("Signal wants a captcha: send from the Vernam app or your phone to finish it"),
             _ => {}
         }

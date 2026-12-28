@@ -246,7 +246,7 @@ impl Actor {
                 this.download_long_text(&manager, id, LongTextTry::First).await;
             }
             for (id, index) in downloads {
-                this.clone().fetch_attachment(id, index).await;
+                this.fetch_attachment(id, index, false).await;
             }
         });
     }

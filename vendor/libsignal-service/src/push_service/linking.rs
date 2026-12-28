@@ -41,7 +41,8 @@ pub struct LinkCapabilities {
 impl Default for LinkCapabilities {
     fn default() -> Self {
         Self {
-            attachment_backfill: false,
+            // signal-gpui: as Desktop (commit 8aaebfe).
+            attachment_backfill: true,
             username_change_sync_message: true,
             reply_privately: true,
             admin_remove_and_delete: true,

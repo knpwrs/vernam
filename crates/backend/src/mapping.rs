@@ -246,6 +246,10 @@ pub enum Action {
     /// Our answer to a message request on another of our devices
     /// (Desktop's `MessageRequestResponse` sync), sent `at`.
     MessageRequestResponse { thread: ThreadRef, response: signal_store::MessageRequestResponse, at: i64 },
+    /// Our phone's answer to a request, ours or another linked device's, to
+    /// upload a message's files again. `author` is `None` for us.
+    #[serde(skip)]
+    BackfillAnswer { thread: ThreadRef, author: Option<String>, sent_at: i64, answer: BackfillAnswer },
 }
 
 /// The chat a `MessageRequestResponse` sync names, as Desktop's
@@ -866,6 +870,55 @@ pub enum ThreadRef {
     GroupId(Vec<u8>),
 }
 
+/// What our phone says of a message whose files it was asked for (Desktop's
+/// `AttachmentBackfillResponseSyncEventData`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackfillAnswer {
+    /// It doesn't have the message, or its files.
+    NotFound,
+    /// Each file, a sticker's image or else the attachments in order, and
+    /// the long text's.
+    Found { attachments: Vec<Backfilled>, long_text: Option<Backfilled> },
+}
+
+/// One of those files.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Backfilled {
+    Uploaded(AttachmentPointer),
+    /// Still being uploaded: another answer follows.
+    Uploading,
+    /// It can't be.
+    Failed,
+}
+
+/// Desktop's `#handleAttachmentBackfillResponse` and
+/// `processBackfilledAttachment` (`ts/textsecure/MessageReceiver.preload.ts`).
+/// Desktop refuses the whole answer when one file says nothing; so do we.
+fn backfill_answer(response: &sync_message::AttachmentBackfillResponse) -> Option<BackfillAnswer> {
+    use sync_message::attachment_backfill_response::{AttachmentData, Data, Error, attachment_data};
+    let file = |data: &AttachmentData| -> Option<Backfilled> {
+        Some(match data.data.as_ref()? {
+            attachment_data::Data::Attachment(pointer) => Backfilled::Uploaded(pointer.clone()),
+            attachment_data::Data::Status(status) => match attachment_data::Status::try_from(*status).ok()? {
+                attachment_data::Status::Pending => Backfilled::Uploading,
+                attachment_data::Status::TerminalError => Backfilled::Failed,
+            },
+        })
+    };
+    Some(match response.data.as_ref()? {
+        Data::Error(error) => match Error::try_from(*error).ok()? {
+            Error::MessageNotFound => BackfillAnswer::NotFound,
+        },
+        Data::Attachments(list) => BackfillAnswer::Found {
+            attachments: list.attachments.iter().map(file).collect::<Option<_>>()?,
+            long_text: match &list.long_text {
+                Some(data) => Some(file(data)?),
+                None => None,
+            },
+        },
+    })
+}
+
 fn thread_ref(id: Option<&presage::proto::ConversationIdentifier>) -> Option<ThreadRef> {
     use presage::proto::conversation_identifier::Identifier;
     use presage::libsignal_service::protocol::ServiceId;
@@ -1172,6 +1225,21 @@ pub fn wire_styles(body: &str, spans: &[StyleSpan]) -> Vec<WireStyle> {
 pub(crate) fn safe_file_name(name: &str) -> String {
     let overrides = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{61c}');
     name.replace(overrides, "\u{fffd}")
+}
+
+/// What our phone says of a file it uploaded again, cleaned as
+/// `attachment_meta` cleans a message's (Desktop's `processAttachment` in
+/// `processBackfilledAttachment`). `None` if it doesn't say where it is.
+pub fn found_attachment(p: &AttachmentPointer) -> Option<signal_store::FoundAttachment> {
+    let meta = attachment_meta(p);
+    Some(signal_store::FoundAttachment {
+        remote: remote_of(p)?,
+        size: p.size.map(u64::from),
+        content_type: p.content_type.as_deref().filter(|t| !t.is_empty()).map(|_| meta.content_type),
+        file_name: meta.file_name.filter(|n| !n.is_empty()),
+        width: meta.width,
+        height: meta.height,
+    })
 }
 
 pub fn attachment_meta(p: &AttachmentPointer) -> AttachmentMeta {
@@ -2195,6 +2263,16 @@ fn map_sync(sync: &SyncMessage, envelope_ts: i64, ctx: &MapContext) -> Vec<Actio
                 at: envelope_ts,
             }),
             None => tracing::warn!("message request answer for no chat we can name"),
+        }
+    }
+    if let Some(sync_message::Content::AttachmentBackfillResponse(response)) = &sync.content {
+        let target = response.target_message.as_ref();
+        let answer = thread_ref(response.target_conversation.as_ref())
+            .zip(target.and_then(|m| Some((addressable_author(m, ctx)?, m.sent_timestamp? as i64))))
+            .zip(backfill_answer(response));
+        match answer {
+            Some(((thread, (author, sent_at)), answer)) => out.push(Action::BackfillAnswer { thread, author, sent_at, answer }),
+            None => tracing::warn!("an attachment backfill answer that can't be read"),
         }
     }
     if let Some(sync_message::Content::FetchLatest(fetch)) = &sync.content {

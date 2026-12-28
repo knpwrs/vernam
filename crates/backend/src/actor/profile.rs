@@ -73,12 +73,14 @@ impl Actor {
     }
 
     /// Keeps their profile's capabilities ([`crate::SETTING_REPLY_PRIVATELY`],
-    /// [`crate::SETTING_REMOVE_AND_DELETE`]). Ours too: ending a group for
+    /// [`crate::SETTING_REMOVE_AND_DELETE`],
+    /// [`crate::SETTING_ATTACHMENT_BACKFILL`]). Ours too: ending a group for
     /// everyone asks whether all our own devices can delete its messages.
-    async fn save_capabilities(&self, sid: &str, capabilities: profiles::Capabilities) {
+    pub(super) async fn save_capabilities(&self, sid: &str, capabilities: profiles::Capabilities) {
         for (prefix, capable) in [
             (crate::SETTING_REPLY_PRIVATELY, capabilities.reply_privately),
             (crate::SETTING_REMOVE_AND_DELETE, capabilities.remove_and_delete),
+            (crate::SETTING_ATTACHMENT_BACKFILL, capabilities.attachment_backfill),
         ] {
             let key = format!("{prefix}{sid}");
             let value = if capable { "1" } else { "0" };

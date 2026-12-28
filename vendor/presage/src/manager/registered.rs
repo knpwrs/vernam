@@ -2633,7 +2633,8 @@ async fn set_account_attributes<S: Store>(
             capabilities: Some(DeviceCapabilities {
                 storage: true,
                 transfer: false,
-                attachment_backfill: false,
+                // signal-gpui: Desktop advertises it (commit 8aaebfe).
+                attachment_backfill: true,
                 profiles_v2: false,
                 username_change_sync_message: true,
                 // signal-gpui: Desktop advertises it (commit 0a01c0b).

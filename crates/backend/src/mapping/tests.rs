@@ -508,6 +508,81 @@ fn delete_for_me_sync_names_messages_and_chats() {
     );
 }
 
+/// What the phone says of a file is cleaned as a message's attachments are.
+#[test]
+fn a_backfilled_files_name_and_type_are_cleaned() {
+    let pointer = AttachmentPointer {
+        attachment_identifier: Some(attachment_pointer::AttachmentIdentifier::CdnKey("key".into())),
+        cdn_number: Some(3),
+        key: Some(vec![1; 64]),
+        digest: Some(vec![2; 32]),
+        file_name: Some("report\u{202e}fdp.exe".into()),
+        content_type: Some("not a type".into()),
+        width: Some(0),
+        ..Default::default()
+    };
+    let found = found_attachment(&pointer).unwrap();
+    assert_eq!(found.file_name.as_deref(), Some("report\u{fffd}fdp.exe"));
+    assert_eq!(found.content_type.as_deref(), Some("application/octet-stream"));
+    assert_eq!((found.size, found.width), (None, None));
+    // What it leaves out stays as the message had it.
+    let bare = AttachmentPointer { file_name: None, content_type: None, ..pointer.clone() };
+    let found = found_attachment(&bare).unwrap();
+    assert_eq!((found.file_name, found.content_type), (None, None));
+    assert!(found_attachment(&AttachmentPointer { key: None, ..pointer }).is_none(), "it can't be downloaded");
+}
+
+/// The phone's answer to an attachment backfill request (Desktop's
+/// `#handleAttachmentBackfillResponse`).
+#[test]
+fn attachment_backfill_answers_name_their_message_and_files() {
+    use presage::proto::{AddressableMessage, ConversationIdentifier, addressable_message, conversation_identifier};
+    use sync_message::AttachmentBackfillResponse;
+    use sync_message::attachment_backfill_response::{AttachmentData, AttachmentDataList, Data, Error, attachment_data};
+    let answer = |data: Option<Data>| {
+        let sync = SyncMessage {
+            content: Some(sync_message::Content::AttachmentBackfillResponse(AttachmentBackfillResponse {
+                target_message: Some(AddressableMessage {
+                    author: Some(addressable_message::Author::AuthorServiceId(ME.into())),
+                    sent_timestamp: Some(20),
+                }),
+                target_conversation: Some(ConversationIdentifier {
+                    identifier: Some(conversation_identifier::Identifier::ThreadServiceId(ALICE.into())),
+                }),
+                data,
+            })),
+            ..Default::default()
+        };
+        map_content(&content(ME, sync), &ctx())
+    };
+    let status = |status: attachment_data::Status| AttachmentData { data: Some(attachment_data::Data::Status(status as i32)) };
+    let pointer = AttachmentPointer { size: Some(5), ..Default::default() };
+    let uploaded = AttachmentData { data: Some(attachment_data::Data::Attachment(pointer.clone())) };
+
+    let list = AttachmentDataList {
+        attachments: vec![uploaded, status(attachment_data::Status::Pending)],
+        long_text: Some(status(attachment_data::Status::TerminalError)),
+    };
+    let actions = answer(Some(Data::Attachments(list)));
+    let [Action::BackfillAnswer { thread, author, sent_at, answer: found }] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!((thread, author, *sent_at), (&ThreadRef::Direct(ALICE.into()), &None, 20), "our own message in their chat");
+    assert_eq!(
+        found,
+        &BackfillAnswer::Found {
+            attachments: vec![Backfilled::Uploaded(pointer), Backfilled::Uploading],
+            long_text: Some(Backfilled::Failed),
+        }
+    );
+
+    let actions = answer(Some(Data::Error(Error::MessageNotFound as i32)));
+    assert!(matches!(actions.as_slice(), [Action::BackfillAnswer { answer: BackfillAnswer::NotFound, .. }]), "{actions:?}");
+
+    // One that says nothing, or has a file that says nothing, is refused.
+    assert!(answer(None).is_empty());
+    let empty = AttachmentDataList { attachments: vec![AttachmentData { data: None }], long_text: None };
+    assert!(answer(Some(Data::Attachments(empty))).is_empty());
+}
+
 #[test]
 fn timer_versions_follow_desktop() {
     // A newer or equal version wins; an older or missing one doesn't.

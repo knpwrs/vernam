@@ -83,6 +83,9 @@ pub const SETTING_REPLY_PRIVATELY: &str = "capability.reply_privately.";
 /// their devices delete a group's messages when an admin removes them and
 /// asks for that.
 pub const SETTING_REMOVE_AND_DELETE: &str = "capability.admin_remove_and_delete.";
+/// The same for the `attachmentBackfill` capability (commit 8aaebfe). On our
+/// own profile: our phone can be asked to upload an old file again.
+pub(crate) const SETTING_ATTACHMENT_BACKFILL: &str = "capability.attachment_backfill.";
 /// Settings key: `"true"` when typing indicators are on: sent, and others'
 /// shown.
 pub const SETTING_TYPING_INDICATORS: &str = "typing_indicators";
@@ -1166,6 +1169,31 @@ pub enum ConnectionState {
     Online,
 }
 
+/// Why our phone didn't give us a file that's gone from Signal's servers
+/// (Desktop's `BackfillFailureModalKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackfillFailure {
+    /// It didn't answer.
+    Timeout,
+    /// It doesn't have the message, or its files.
+    NotFound,
+}
+
+impl BackfillFailure {
+    /// "icu:BackfillFailureModal__title".
+    pub const TITLE: &str = "Can’t download media";
+
+    /// Desktop's `BackfillFailureModal`.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Timeout => {
+                "Check your desktop and phone’s internet connection. Open Signal on your phone, then try downloading again."
+            }
+            Self::NotFound => "This media is no longer available on your phone and can’t be downloaded.",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// No account on disk; the UI should show the link screen.
@@ -1328,6 +1356,9 @@ pub enum Event {
     UsernameSaved(Result<Option<String>, usernames::UsernameProblem>),
     /// Answer to `Command::ResetUsernameLink`.
     UsernameLinkReset(Result<(), String>),
+    /// A file gone from Signal's servers couldn't be had from our phone
+    /// either: Desktop's dialog about it.
+    BackfillFailed(BackfillFailure),
     /// A send needs a captcha first (HTTP 428): Desktop's captcha dialog.
     CaptchaRequired,
     /// Answer to `Command::SubmitCaptcha`: accepted, or why not.

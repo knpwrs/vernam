@@ -1404,6 +1404,10 @@ impl AppState {
                 }
             }
             Event::KeyTransparencyFailed => cx.emit(AppEvent::KeyTransparencyFailed),
+            Event::BackfillFailed(failure) => cx.emit(AppEvent::Alert {
+                title: signal_backend::BackfillFailure::TITLE.into(),
+                description: failure.text().into(),
+            }),
             Event::CaptchaRequired => {
                 self.captcha_required = true;
                 cx.emit(AppEvent::CaptchaRequired);

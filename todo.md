@@ -177,10 +177,15 @@ now makes those calls over libsignal's gRPC. Left:
   download photos whole and other images and videos as thumbnails only.
 - Downloads aren't resumed (Desktop's `downloadPath` and range requests).
 - Credentials are kept in memory per run, not across runs as Desktop does.
-- Attachment backfill: Desktop 8.40 advertises the `attachmentBackfill`
-  capability (commit 8aaebfe), so a phone can be asked to upload an old
-  attachment that has expired from the CDN. We have no backfill and keep
-  the capability off, so phones don't send us backfill answers we'd drop.
+- Attachment backfill (`actor/backfill.rs`, Desktop's `attachmentBackfill`,
+  whose capability it advertises from commit 8aaebfe): a download you ask
+  for that has expired from the CDN is asked for from the phone, once our
+  own profile says all our devices know how. A file the phone says it
+  doesn't have can be asked for again, where Desktop shows it as
+  unavailable for good; and files the phone lists that our copy of the
+  message lacks are left out, where Desktop adds empty ones. The answer's
+  mapping, the bookkeeping and the store are unit tested; no request has
+  been sent to a real phone.
 
 ## Sender keys
 

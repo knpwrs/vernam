@@ -225,6 +225,14 @@ fn quitting_in_a_call_hangs_up_first() {
     demo.until("the call to end, then quit", |app| app.call.is_none() && app.quit);
 }
 
+/// A file gone from the server that our phone couldn't give us either.
+#[test]
+fn a_file_the_phone_doesnt_have_says_so() {
+    let mut demo = Demo::start();
+    demo.app.handle(Msg::Backend(signal_backend::Event::BackfillFailed(signal_backend::BackfillFailure::NotFound)));
+    demo.until_shown("Can’t download media. This media is no longer available on your phone");
+}
+
 #[test]
 fn help_over_a_call_holds_its_video() {
     let mut demo = Demo::start();

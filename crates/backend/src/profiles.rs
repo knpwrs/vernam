@@ -70,6 +70,9 @@ pub struct Capabilities {
     /// Delete a group's messages when an admin removes them and asks for it
     /// (`adminRemoveAndDelete`, commit f53f1eb3).
     pub remove_and_delete: bool,
+    /// Know attachment backfill (`attachmentBackfill`, commit 8aaebfe). Only
+    /// our own matters: whether our phone can be asked for a file.
+    pub attachment_backfill: bool,
 }
 
 /// The version of `key` for `aci` as the profile endpoints take it: hex.
@@ -110,7 +113,11 @@ pub(crate) async fn fetch_capabilities(manager: &SignalManager, aci: Aci) -> any
 /// The capabilities a profile response names.
 fn capabilities(json: &serde_json::Value) -> Capabilities {
     let has = |name: &str| json["capabilities"][name].as_bool() == Some(true);
-    Capabilities { reply_privately: has("replyPrivately"), remove_and_delete: has("adminRemoveAndDelete") }
+    Capabilities {
+        reply_privately: has("replyPrivately"),
+        remove_and_delete: has("adminRemoveAndDelete"),
+        attachment_backfill: has("attachmentBackfill"),
+    }
 }
 
 /// A profile response decrypted with their key. Fields that don't decrypt
@@ -695,7 +702,9 @@ mod tests {
         assert!(!decode(&serde_json::json!({}), key()).capabilities.reply_privately);
         assert!(!decode(&with, key()).capabilities.remove_and_delete);
         let deletes = serde_json::json!({ "capabilities": { "adminRemoveAndDelete": true } });
-        assert_eq!(decode(&deletes, key()).capabilities, Capabilities { reply_privately: false, remove_and_delete: true });
+        assert_eq!(decode(&deletes, key()).capabilities, Capabilities { remove_and_delete: true, ..Default::default() });
+        let backfill = serde_json::json!({ "capabilities": { "attachmentBackfill": true } });
+        assert_eq!(decode(&backfill, key()).capabilities, Capabilities { attachment_backfill: true, ..Default::default() });
     }
 
     #[test]

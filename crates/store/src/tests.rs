@@ -2223,6 +2223,52 @@ async fn profile_sharing_and_story_send_modes_are_kept_per_chat() {
     assert!(db.story_send_modes().await.unwrap().is_empty());
 }
 
+/// Files our phone uploaded again: only what isn't here moves.
+#[tokio::test]
+async fn what_the_phone_uploaded_again_replaces_where_to_download() {
+    let db = test_db().await;
+    let remote = |cdn_key: &str| RemoteAttachment {
+        cdn: 3,
+        cdn_key: Some(cdn_key.into()),
+        key: "00".repeat(64),
+        digest: Some("11".repeat(32)),
+        plaintext_hash: None,
+        media_tier_cdn: None,
+    };
+    let meta = |local_path: Option<&str>| -> AttachmentMeta {
+        serde_json::from_value(serde_json::json!({
+            "content_type": "image/jpeg", "file_name": "a.jpg", "size": 1, "width": 10, "height": 20, "local_path": local_path,
+        }))
+        .unwrap()
+    };
+    let mut message = incoming("d:a", "a", 1, "look");
+    message.attachments = vec![meta(None), meta(Some("/here.jpg"))];
+    let id = db.insert_message(&message).await.unwrap();
+    let found = FoundAttachment { remote: remote("new"), size: Some(7), content_type: None, file_name: None, width: Some(30), height: None };
+    assert!(db.set_attachment_found(id, 1, 0, &found).await.unwrap());
+    assert!(!db.set_attachment_found(id, 1, 1, &found).await.unwrap(), "it's here");
+    assert!(!db.set_attachment_found(id, 1, 2, &found).await.unwrap(), "there's no such attachment");
+    assert!(!db.set_attachment_found(id, 2, 0, &found).await.unwrap(), "another message's");
+    let got = db.message(id).await.unwrap().unwrap().attachments;
+    assert_eq!(got[0], AttachmentMeta { remote: Some(remote("new")), size: 7, ..meta(None) }, "the rest stays");
+    assert_eq!(got[1], meta(Some("/here.jpg")));
+
+    let old = LongText {
+        remote: remote("old"),
+        size: 3000,
+        mentions: vec!["m".into()],
+        styles: Vec::new(),
+        state: LongTextState::Failed,
+        attempts: 1,
+        retry_at: None,
+    };
+    db.set_long_text(id, Some(&old)).await.unwrap();
+    assert!(db.set_long_text_found(id, &old, &remote("new"), 3001).await.unwrap());
+    let got = db.message(id).await.unwrap().unwrap().long_text;
+    assert_eq!(got, Some(LongText { remote: remote("new"), size: 3001, ..old.clone() }));
+    assert!(!db.set_long_text_found(id, &old, &remote("newer"), 1).await.unwrap(), "it waits for another text now");
+}
+
 #[tokio::test]
 async fn a_long_text_replaces_the_start_of_the_body_once() {
     let db = test_db().await;

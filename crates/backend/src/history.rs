@@ -109,22 +109,33 @@ pub(crate) async fn download(
     Ok(data)
 }
 
-/// Downloads a transferred attachment from the transit tier, checks it
-/// against its digest or plaintext hash, and decrypts it. `size` (when
-/// known) trims the padding.
-/// An attachment that's no longer on Signal's servers: trying again won't
-/// help.
+/// An attachment that can't be had from Signal's transit tier: it's no
+/// longer there, or we don't know where it was. Trying again won't help
+/// (Desktop's `AttachmentUndownloadableFromTransitTierError`).
 #[derive(Debug)]
-pub(crate) struct Gone;
+pub(crate) struct Gone(pub &'static str);
+
+impl Gone {
+    pub(crate) const EXPIRED: Self = Self("it's no longer on Signal's servers");
+
+    /// Whether a CDN's answer means that: a 404, or a 403 from CDN 0
+    /// (`ts/util/downloadAttachment.preload.ts`).
+    pub(crate) fn is(status: reqwest::StatusCode, cdn: u32) -> bool {
+        status == reqwest::StatusCode::NOT_FOUND || (status == reqwest::StatusCode::FORBIDDEN && cdn == 0)
+    }
+}
 
 impl std::fmt::Display for Gone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("it's no longer on Signal's servers")
+        f.write_str(self.0)
     }
 }
 
 impl std::error::Error for Gone {}
 
+/// Downloads a transferred attachment from the transit tier, checks it
+/// against its digest or plaintext hash, and decrypts it. `size` (when
+/// known) trims the padding.
 pub(crate) async fn download_attachment(
     manager: &crate::actor::SignalManager,
     remote: &RemoteAttachment,
@@ -138,11 +149,8 @@ pub(crate) async fn download_attachment(
     let cdn_key = remote.cdn_key.as_deref().context("it isn't on the transit tier")?;
     let path = format!("attachments/{cdn_key}");
     let response = service.request(reqwest::Method::GET, Endpoint::cdn(remote.cdn, path), HttpAuthOverride::Unidentified)?.send().await?;
-    // Desktop's `AttachmentUndownloadableFromTransitTierError`
-    // (`ts/util/downloadAttachment.preload.ts`): a 404, or a 403 from CDN 0.
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND || (status == reqwest::StatusCode::FORBIDDEN && remote.cdn == 0) {
-        return Err(Gone.into());
+    if Gone::is(response.status(), remote.cdn) {
+        return Err(Gone::EXPIRED.into());
     }
     let mut data = response.error_for_status()?.bytes().await?.to_vec();
     if let Some(digest) = &remote.digest

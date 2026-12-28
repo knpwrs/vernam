@@ -343,7 +343,8 @@ pub struct AttachmentMeta {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub voice: bool,
     /// Where to download it when no stored message holds its pointer (an
-    /// attachment from transferred history).
+    /// attachment from transferred history) or the pointer has expired and
+    /// our phone uploaded it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteAttachment>,
     /// A small preview from the backup tier, shown until the file itself
@@ -419,6 +420,18 @@ pub struct RemoteAttachment {
     /// (`mediaTierCdnNumber`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_tier_cdn: Option<u32>,
+}
+
+/// Where an attachment our phone uploaded again is, and what the phone says
+/// it is (`AppDb::set_attachment_found`). What's `None` stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAttachment {
+    pub remote: RemoteAttachment,
+    pub size: Option<u64>,
+    pub content_type: Option<String>,
+    pub file_name: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 /// A message as rendered in the timeline.
@@ -2980,6 +2993,21 @@ impl AppDb {
         Ok(true)
     }
 
+    /// Records where the message's long text can be found now (our phone
+    /// uploaded it again), if it's still waiting for `expected`. Returns
+    /// whether it is.
+    pub async fn set_long_text_found(&self, message_id: i64, expected: &LongText, remote: &RemoteAttachment, size: u64) -> Result<bool> {
+        let mut tx = self.write().await?;
+        let Some(current) = current_long_text(&mut tx, message_id).await? else { return Ok(false) };
+        if current.remote != expected.remote {
+            return Ok(false);
+        }
+        let json = serde_json::to_string(&LongText { remote: remote.clone(), size, ..current })?;
+        sqlx::query("UPDATE messages SET long_text = ? WHERE id = ?").bind(json).bind(message_id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Puts the whole text in place of the body's start, with its mentions
     /// and formatting, if the message is still waiting for this text: not
     /// deleted, nor edited to something else since. Returns whether it did.
@@ -3416,6 +3444,30 @@ impl AppDb {
     /// as for `set_attachment_path`.
     pub async fn set_attachment_thumbnail(&self, message_id: i64, index: usize, path: &str) -> Result<bool> {
         self.edit_attachment(message_id, None, index, |att| att.thumbnail_path = Some(path.to_owned())).await
+    }
+
+    /// Records where an attachment not downloaded yet can be found now (our
+    /// phone uploaded it again). `Ok(false)` when there's no such
+    /// attachment (any more), or it's here.
+    pub async fn set_attachment_found(&self, message_id: i64, sent_at: i64, index: usize, found: &FoundAttachment) -> Result<bool> {
+        let mut missing = false;
+        let edited = self
+            .edit_attachment(message_id, Some(sent_at), index, |att| {
+                missing = att.local_path.is_none();
+                if !missing {
+                    return;
+                }
+                let found = found.clone();
+                att.remote = Some(found.remote);
+                att.size = found.size.unwrap_or(att.size);
+                att.content_type = found.content_type.unwrap_or_else(|| std::mem::take(&mut att.content_type));
+                att.file_name = found.file_name.or(att.file_name.take());
+                if found.width.is_some() && found.height.is_some() {
+                    (att.width, att.height) = (found.width, found.height);
+                }
+            })
+            .await?;
+        Ok(edited && missing)
     }
 
     /// Edits one attachment of the message `message_id`, which with
