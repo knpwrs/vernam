@@ -17,7 +17,7 @@ signal-backend = { path = "crates/backend" }
 signal-sandbox = { path = "crates/sandbox" }
 signal-profile = { path = "crates/profile" }
 
-gpui-kit = "0.9.0"
+gpui-kit = "1.2.0"
 
 presage = { git = "https://github.com/whisperfish/presage", rev = "4b81740610c301cbd54d95f4dbd4cadd692af95e", features = ["cdsi"] }
 presage-store-sqlite = { git = "https://github.com/whisperfish/presage", rev = "4b81740610c301cbd54d95f4dbd4cadd692af95e" }

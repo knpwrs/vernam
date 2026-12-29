@@ -1313,7 +1313,7 @@ fn open_share_picker(state: Entity<AppState>, window: &mut Window, cx: &mut gpui
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     state.update(cx, |s, _| s.share_sources = None);
     state.read(cx).send(signal_backend::Command::LoadShareSources);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = crate::theme::Palette::get(cx);
         let body = match state.read(cx).share_sources.clone() {
             None => div().text_sm().text_color(palette.text_secondary).child("Looking for screens and windows…").into_any_element(),

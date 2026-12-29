@@ -24,7 +24,7 @@ const CRITICAL_SUPPORT: &str =
 /// browser, which comes back through a `signalcaptcha://` link; closing
 /// asks whether to skip (Desktop's two dialogs).
 pub fn open_captcha(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let pending = state.read(cx).captcha_pending;
         let (skip_state, open_state) = (state.clone(), state.clone());
@@ -65,7 +65,7 @@ pub fn open_captcha(state: Entity<AppState>, window: &mut Window, cx: &mut App) 
 
 /// "Continue without verifying?": skipping fails the held messages.
 fn confirm_skip(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (skip, back) = (state.clone(), state.clone());
         dialog
@@ -97,7 +97,7 @@ fn confirm_skip(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 
 /// Desktop's critical idle-phone modal ("Account action required").
 pub fn open_critical_modal(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let close = state.clone();
         dialog

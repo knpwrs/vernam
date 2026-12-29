@@ -67,7 +67,7 @@ pub(crate) fn custom_time(current: u32, on_set: impl Fn(u32, &mut Window, &mut A
     use gpui_kit::prelude::*;
     use gpui_kit::{div, px};
     let pick = cx.new(|_| CustomTime::from_seconds(current));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = crate::theme::Palette::get(cx);
         let time = pick.read(cx);
         let (value, unit) = (time.value, time.unit);

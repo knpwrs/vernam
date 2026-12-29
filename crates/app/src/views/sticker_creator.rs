@@ -34,15 +34,18 @@ const NOTICE_DISMISS: std::time::Duration = std::time::Duration::from_secs(10);
 /// Desktop's recommended margin: 16px of 512.
 const MARGIN: f32 = TILE * 16. / 512.;
 
-struct CreatorWindow(gpui_kit::AnyWindowHandle);
+/// The creator's window; `None` while it's opening.
+struct CreatorWindow(Option<gpui_kit::AnyWindowHandle>);
 impl Global for CreatorWindow {}
 
 /// Opens the creator, or brings back the one already open.
 pub fn open(state: Entity<AppState>, cx: &mut App) {
-    if let Some(CreatorWindow(handle)) = cx.try_global::<CreatorWindow>()
-        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
-    {
-        return;
+    if let Some(&CreatorWindow(open)) = cx.try_global::<CreatorWindow>() {
+        // Opening already, or open (unless it's been closed since).
+        let Some(handle) = open else { return };
+        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+            return;
+        }
     }
     let bounds = gpui_kit::Bounds::centered(None, size(px(800.), px(815.)), cx);
     let options = WindowOptions {
@@ -51,13 +54,22 @@ pub fn open(state: Entity<AppState>, cx: &mut App) {
         titlebar: Some(TitlebarOptions { title: Some("Sticker pack creator".into()), ..Default::default() }),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, |window, cx| {
+    cx.set_global(CreatorWindow(None));
+    let opened = gpui_kit::open_window(options, cx, |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
         cx.new(|cx| StickerCreator::new(state, window, cx))
-    }) {
-        Ok((handle, _)) => cx.set_global(CreatorWindow(handle)),
-        Err(error) => tracing::error!("couldn't open the sticker pack creator: {error:#}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(|cx| match opened {
+            Ok((handle, _)) => cx.set_global(CreatorWindow(Some(handle))),
+            Err(error) => {
+                tracing::error!("couldn't open the sticker pack creator: {error:#}");
+                cx.remove_global::<CreatorWindow>();
+            }
+        });
+    })
+    .detach();
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -978,8 +990,9 @@ mod tests {
                 call_lines: Default::default(),
             })
             .unwrap();
-            let (window, view, state) = cx.update(|cx| {
-                let state = crate::state::new_state(backend.clone(), cx);
+            let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
+            let for_view = state.clone();
+            let (window, view) = crate::views::test_support::opened(cx, |cx| {
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
                         origin: Default::default(),
@@ -987,11 +1000,7 @@ mod tests {
                     })),
                     ..Default::default()
                 };
-                let for_view = state.clone();
-                let (window, view) =
-                    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StickerCreator::new(for_view, window, cx)))
-                        .unwrap();
-                (window, view, state)
+                gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| StickerCreator::new(for_view, window, cx)))
             });
             Fixture { cx: VisualTestContext::from_window(window, cx), view, state, events, backend, dir }
         }
@@ -1121,6 +1130,30 @@ mod tests {
         f.cx.executor().advance_clock(NOTICE_DISMISS);
         f.cx.run_until_parked();
         assert_eq!(f.update(|this, _, _| this.notice.clone()), None);
+    }
+
+    #[gpui_kit::test]
+    fn opening_it_twice_opens_one_window(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+        let state = f.state.clone();
+        let before = cx.windows().len();
+        cx.update(|cx| {
+            open(state.clone(), cx);
+            open(state.clone(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), before + 1);
+        // Once it's open, asking again brings it back; once closed, opens it.
+        cx.update(|cx| open(state.clone(), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), before + 1);
+        let window = cx.update(|cx| cx.global::<CreatorWindow>().0).unwrap();
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), before);
+        cx.update(|cx| open(state, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), before + 1);
     }
 
     #[gpui_kit::test]

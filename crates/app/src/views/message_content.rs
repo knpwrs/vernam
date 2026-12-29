@@ -120,7 +120,7 @@ fn detail_item(label: String, value: impl IntoElement, palette: Palette) -> AnyE
 /// Video and Voice when they're on Signal; then their numbers, emails,
 /// addresses, nickname and note.
 pub fn open_detail(state: Entity<AppState>, contact: SharedContact, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let name = contact.display_name().unwrap_or_default();
         let entry = resolve(&contact, state.read(cx));
@@ -296,7 +296,7 @@ pub fn render_gift_badge(
 
 /// Desktop's `OutgoingGiftBadgeModal`.
 pub fn open_outgoing(state: Entity<AppState>, badge_id: Option<String>, recipient: String, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let s = state.read(cx);
         let dark = gpui_kit::component::ActiveTheme::theme(cx).is_dark();
         let badge = badge_id.as_ref().and_then(|b| s.badges.badges.get(b));

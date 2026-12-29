@@ -274,7 +274,7 @@ pub(super) fn leave_editor(settings: &Entity<Settings>, window: &mut Window, cx:
         return;
     };
     let settings = settings.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let valid = editor.read(cx).params.valid();
         let (discard_settings, save_settings, save_editor) = (settings.clone(), settings.clone(), editor.clone());
         dialog
@@ -482,7 +482,7 @@ fn select_chats(state: Entity<AppState>, editor: Entity<FolderEditor>, including
             _subscription: subscription,
         }
     });
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let p = picker.read(cx);
         let query = p.search.read(cx).value().to_lowercase();

@@ -33,7 +33,7 @@ pub fn open(state: Entity<AppState>, conversation: ConversationId, name: String,
     state.read(cx).send(Command::LoadSafetyNumber { conversation: conversation.clone() });
     let closing = state.clone();
     let introduce = state.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let loaded = state
             .read(cx)
@@ -245,7 +245,7 @@ fn onboarding(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 /// `createSupportUrl` with `kt`); nothing is sent otherwise.
 pub fn show_error(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     let share = cx.new(|_| false);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let shared = *share.read(cx);
         let (toggle, view_state, submit_state, submit_share) = (share.clone(), state.clone(), state.clone(), share.clone());
@@ -379,12 +379,10 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(800.), px(900.)) })),
             ..Default::default()
         };
-        let (window, _sidebar) = cx
-            .update(|cx| {
-                let state = state.clone();
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
-            })
-            .unwrap();
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
+            let state = state.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
+        });
         (backend, state, window, dir)
     }
 

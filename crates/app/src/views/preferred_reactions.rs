@@ -70,7 +70,7 @@ pub fn open(state: Entity<AppState>, tone: Option<SkinTone>, window: &mut Window
     };
     model.update(cx, |m, _| m._picked = Some(subscription));
     let shown = model.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let draft = model.read(cx);
         let (selected, changed, defaults) = (draft.selected, draft.changed(), draft.is_defaults());

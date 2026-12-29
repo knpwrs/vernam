@@ -135,7 +135,7 @@ pub fn open_edit(
     let form = cx.new(|cx| NicknameForm::new(current, window, cx));
     let shown = form.clone();
     form.read(cx).given.clone().update(cx, |input, cx| input.focus(window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let changed = form.read(cx).changed(cx);
         let (save_form, save_state, id) = (form.clone(), state.clone(), conversation.id.clone());
@@ -175,7 +175,7 @@ pub fn open_edit(
 
 /// Desktop's note preview: the whole note, with Edit and Done.
 pub fn open_note(state: Entity<AppState>, conversation: Conversation, current: ContactNickname, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let (state, chat, nickname) = (state.clone(), conversation.clone(), current.clone());
         dialog
             .title("Note")
@@ -291,12 +291,10 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(800.), px(900.)) })),
             ..Default::default()
         };
-        let (window, _sidebar) = cx
-            .update(|cx| {
-                let state = state.clone();
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
-            })
-            .unwrap();
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
+            let state = state.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
+        });
         let cx = &mut VisualTestContext::from_window(window, cx);
         let chat = |cx: &mut VisualTestContext, id: &str| {
             let id = ConversationId(id.into());

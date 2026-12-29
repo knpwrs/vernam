@@ -41,6 +41,9 @@ struct MainWindow {
     quitting: bool,
     /// The window, once open.
     window: Option<AnyWindowHandle>,
+    /// What waits for the window while it's opening (gpui opens windows
+    /// asynchronously); `None` when it isn't.
+    opening: Option<Vec<WhenOpen>>,
     /// It was in full screen when saved and goes back once it's first
     /// active; until then saves keep saying so.
     pending_fullscreen: bool,
@@ -48,13 +51,16 @@ struct MainWindow {
 
 impl Global for MainWindow {}
 
-/// Opens the main window at its saved size and place (or the default),
-/// showing `accounts`.
-pub fn open(accounts: Entity<crate::accounts::Accounts>, data_dir: PathBuf, background: bool, cx: &mut App) -> anyhow::Result<()> {
+/// Runs with the window once it's open, or `None` if it couldn't be.
+type WhenOpen = Box<dyn FnOnce(Option<AnyWindowHandle>, &mut App)>;
+
+/// Starts opening the main window at its saved size and place (or the
+/// default), showing `accounts`. `when_open` says how it went.
+pub fn open(accounts: Entity<crate::accounts::Accounts>, data_dir: PathBuf, background: bool, cx: &mut App) {
     let saved = window_state::load(&data_dir);
-    cx.set_global(MainWindow { accounts, data_dir, background, save: None, quitting: false, window: None, pending_fullscreen: false });
+    cx.set_global(MainWindow { accounts, data_dir, background, save: None, quitting: false, window: None, opening: None, pending_fullscreen: false });
     let bounds = initial_bounds(saved, cx);
-    open_window(bounds, cx)
+    open_window(bounds, cx);
 }
 
 fn initial_bounds(saved: Option<WindowState>, cx: &App) -> WindowBounds {
@@ -69,9 +75,10 @@ fn initial_bounds(saved: Option<WindowState>, cx: &App) -> WindowBounds {
     }
 }
 
-fn open_window(bounds: WindowBounds, cx: &mut App) -> anyhow::Result<()> {
+fn open_window(bounds: WindowBounds, cx: &mut App) {
     let (accounts, background) = {
-        let main = cx.global::<MainWindow>();
+        let main = cx.global_mut::<MainWindow>();
+        main.opening = Some(Vec::new());
         (main.accounts.clone(), main.background)
     };
     // Full screen comes once the window is up and active, as Desktop's
@@ -101,21 +108,51 @@ fn open_window(bounds: WindowBounds, cx: &mut App) -> anyhow::Result<()> {
         focus: !background,
         ..Default::default()
     };
-    let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.global_mut::<MainWindow>().window = Some(window.window_handle());
         window.observe_window_appearance(crate::prefs::appearance_changed).detach();
         window.on_window_should_close(cx, should_close);
         cx.new(|cx| {
             cx.observe_window_bounds(window, |_, window, cx| schedule_save(window, cx)).detach();
             cx.observe_window_activation(window, |_, window, cx| enter_pending_fullscreen(window, cx)).detach();
-            WindowView::new(accounts.clone(), window, cx)
+            WindowView::new(accounts, window, cx)
         })
-    })?;
-    cx.global_mut::<MainWindow>().window = Some(window);
-    // In case it was already active before anything was watching: not now,
-    // which is as early as gpui's own try and fails the same way, but once
-    // it has drawn.
-    let _ = window.update(cx, |_, window, _| window.on_next_frame(enter_pending_fullscreen));
-    Ok(())
+    });
+    cx.spawn(async move |cx| {
+        let window = match opened.await {
+            Ok((window, _)) => Some(window),
+            Err(error) => {
+                tracing::error!("failed to open window: {error:#}");
+                None
+            }
+        };
+        cx.update(|cx| {
+            // In case it was already active before anything was watching: not
+            // now, which is as early as gpui's own try and fails the same
+            // way, but once it has drawn.
+            if let Some(window) = window {
+                let _ = window.update(cx, |_, window, _| window.on_next_frame(enter_pending_fullscreen));
+            }
+            for then in cx.global_mut::<MainWindow>().opening.take().unwrap_or_default() {
+                then(window, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Runs `then` with the main window: now if it's open, once it is if it's
+/// opening, and with `None` if it isn't or can't be.
+pub fn when_open(cx: &mut App, then: impl FnOnce(Option<AnyWindowHandle>, &mut App) + 'static) {
+    let window = handle(cx);
+    if window.is_none()
+        && cx.has_global::<MainWindow>()
+        && let Some(waiting) = &mut cx.global_mut::<MainWindow>().opening
+    {
+        waiting.push(Box::new(then));
+        return;
+    }
+    then(window, cx);
 }
 
 fn enter_pending_fullscreen(window: &mut Window, cx: &mut App) {
@@ -152,27 +189,27 @@ pub fn show(cx: &mut App) {
 
 fn show_now(cx: &mut App) {
     cx.activate(true);
-    match handle(cx) {
-        Some(window) => {
+    if handle(cx).is_none() && cx.try_global::<MainWindow>().is_some_and(|main| main.opening.is_none()) {
+        let saved = window_state::load(&cx.global::<MainWindow>().data_dir);
+        let bounds = initial_bounds(saved, cx);
+        open_window(bounds, cx);
+    }
+    when_open(cx, |window, cx| {
+        if let Some(window) = window {
             let _ = window.update(cx, |_, window, _| window.activate_window());
         }
-        None if cx.has_global::<MainWindow>() => {
-            let saved = window_state::load(&cx.global::<MainWindow>().data_dir);
-            let bounds = initial_bounds(saved, cx);
-            if let Err(error) = open_window(bounds, cx) {
-                tracing::error!("failed to open window: {error:#}");
-            }
-        }
-        None => {}
-    }
+    });
 }
 
-/// Runs `f` on the main window, once whatever's dispatching is done with it.
+/// Runs `f` on the main window, once whatever's dispatching is done with it
+/// (and it's open, if it's opening).
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     cx.defer(move |cx| {
-        if let Some(window) = handle(cx) {
-            let _ = window.update(cx, |_, window, cx| f(window, cx));
-        }
+        when_open(cx, |window, cx| {
+            if let Some(window) = window {
+                let _ = window.update(cx, |_, window, cx| f(window, cx));
+            }
+        });
     });
 }
 
@@ -270,10 +307,14 @@ fn quit_deferred(cx: &mut App) {
         return;
     };
     show_now(cx);
-    let Some(window) = handle(cx) else {
-        quit_now(cx);
-        return;
-    };
+    when_open(cx, |window, cx| match window {
+        Some(window) => ask_to_end_call(window, state, cx),
+        None => quit_now(cx),
+    });
+}
+
+/// Quits once ending the call is confirmed and it has ended.
+fn ask_to_end_call(window: AnyWindowHandle, state: Entity<AppState>, cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| {
         confirm_end_call(window, cx, move |_, cx| {
             state.update(cx, |state, _| state.hang_up());
@@ -311,7 +352,7 @@ fn confirm_end_call(window: &mut Window, cx: &mut App, confirmed: impl Fn(&mut W
         window.close_all_dialogs(cx);
     }
     let confirmed = std::rc::Rc::new(confirmed);
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let confirmed = confirmed.clone();
         dialog.title("Close Signal and end the call?").w(px(400.)).footer(
             DialogFooter::new()
@@ -385,7 +426,8 @@ pub(crate) mod tests {
         if let Some(saved) = saved {
             window_state::save(&data_dir, &saved);
         }
-        cx.update(|cx| open(accounts, data_dir, true, cx)).unwrap();
+        cx.update(|cx| open(accounts, data_dir, true, cx));
+        cx.run_until_parked();
         let window = cx.update(|cx| handle(cx)).expect("the main window");
         (backend, state, window, dir)
     }
@@ -402,6 +444,68 @@ pub(crate) mod tests {
         vcx.update(should_close);
         let data_dir = dir.path().join("window");
         assert!(window_state::load(&data_dir).is_some_and(|w| w.fullscreen));
+        backend.shutdown();
+    }
+
+    /// The views act on events as they happen, so none are handled before
+    /// the window (and its views) is there.
+    #[gpui_kit::test]
+    fn events_wait_for_the_window(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let config = signal_backend::Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() };
+        let (backend, _demo_events) = signal_backend::Backend::start(config).unwrap();
+        let (tx, events) = futures::channel::mpsc::unbounded();
+        let accounts = cx.update(|cx| {
+            crate::accounts::Accounts::for_test_before_window(dir.path().to_owned(), vec![(backend.clone(), events)], cx)
+        });
+        let state = accounts.read_with(cx, |accounts, _| accounts.list[0].state.clone());
+        let told = std::rc::Rc::new(std::cell::Cell::new(false));
+        let telling = told.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&state, move |_, event: &crate::state::AppEvent, _| {
+                if matches!(event, crate::state::AppEvent::Error(_)) {
+                    telling.set(true);
+                }
+            })
+        });
+        tx.unbounded_send(signal_backend::Event::Error("Something went wrong".into())).unwrap();
+        cx.run_until_parked();
+        assert!(!told.get(), "no window yet");
+        cx.update(|cx| open(accounts.clone(), dir.path().to_owned(), true, cx));
+        let up = accounts.clone();
+        cx.update(|cx| when_open(cx, move |_, cx| up.update(cx, |accounts, _| accounts.window_is_up())));
+        cx.run_until_parked();
+        assert!(told.get());
+        backend.shutdown();
+    }
+
+    /// gpui opens windows asynchronously: what's asked of the window
+    /// meanwhile (a menu's dialog, a link) waits for it, and doesn't open
+    /// another.
+    #[gpui_kit::test]
+    fn what_is_asked_while_the_window_opens_waits_for_it(cx: &mut TestAppContext) {
+        let (backend, _state, window, _dir) = open_demo(cx);
+        // Closed for good, then shown again.
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| handle(cx)).is_none());
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            show_now(cx);
+            assert!(handle(cx).is_none(), "not open yet");
+            show_now(cx);
+            let ran = ran.clone();
+            when_open(cx, move |window, _| ran.set(ran.get() + usize::from(window.is_some())));
+        });
+        assert_eq!(ran.get(), 0, "waits");
+        let ran_too = ran.clone();
+        cx.update(|cx| update(cx, move |_, _| ran_too.set(ran_too.get() + 1)));
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 2);
+        assert_eq!(cx.windows().len(), 1, "one window, though shown twice");
+        assert!(cx.update(|cx| cx.global::<MainWindow>().opening.is_none()));
         backend.shutdown();
     }
 

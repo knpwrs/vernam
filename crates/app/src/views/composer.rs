@@ -932,7 +932,7 @@ impl Composer {
         use gpui_kit::component::button::{Button, ButtonVariants as _};
         use gpui_kit::component::dialog::DialogFooter;
         let this = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
             let (discard, send) = (this.clone(), this.clone());
             dialog
                 .w(px(420.))
@@ -2233,7 +2233,7 @@ fn confirm_safety_changes(
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (send_state, send_people, send_composer) = (state.clone(), people.clone(), composer.clone());
         dialog
@@ -2896,7 +2896,7 @@ mod tests {
             call_lines: Default::default(),
         })
         .unwrap();
-        let (window, composer) = cx.update(|cx| {
+        let (window, composer) = crate::views::test_support::opened(cx, |cx| {
             let state = crate::state::new_state(backend.clone(), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
@@ -2905,11 +2905,10 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let picker = cx.new(|cx| EmojiPicker::new(state.clone(), window, cx));
                 cx.new(|cx| Composer::new(state, picker, ConversationId("d:test".into()), None, window, cx))
             })
-            .unwrap()
         });
         Fixture { window, composer, backend, _dir: dir }
     }
@@ -3149,7 +3148,7 @@ mod tests {
         let mut cx = TestAppContext::build_with_text_system(
             gpui_kit::TestDispatcher::new(0),
             None,
-            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+            std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
         );
         let cx = &mut cx;
         let f = mount_with_keys(cx);

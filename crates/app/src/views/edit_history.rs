@@ -3,7 +3,6 @@
 //! under "Edit history" each earlier version, newest first, every one with
 //! its own time and no reactions. Right-clicking one copies its timestamp.
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClipboardItem, FontWeight, WeakEntity, Window, div, px};
@@ -72,7 +71,7 @@ pub(crate) fn date_above(previous: Option<i64>, sent_at: i64) -> bool {
 }
 
 fn show(view: WeakEntity<ConversationView>, versions: Vec<Message>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let Some(view) = view.upgrade() else { return dialog };
         let mut rows: Vec<AnyElement> = Vec::new();

@@ -1,7 +1,7 @@
 //! Scheduled messages' dialogs (`crate::scheduled`): when to send one, and
 //! a chat's list of them, each to send now, reschedule or delete.
 
-use chrono::{Local, NaiveTime};
+use chrono::{Datelike as _, Local, NaiveDate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::component::WindowExt as _;
@@ -11,13 +11,14 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::time_field::{HourCycle, TimePrecision};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div, px};
+use jiff::civil;
 use signal_store::{ConversationId, ScheduledKind, ScheduledMessage};
 
 use crate::state::AppState;
 use crate::theme::Palette;
 
 /// The time a custom choice starts at: 9 AM tomorrow.
-const CUSTOM_HOUR: u32 = 9;
+const CUSTOM_HOUR: i8 = 9;
 
 struct PickTime {
     /// The presets' times (unix millis), then the custom one.
@@ -38,9 +39,24 @@ impl PickTime {
         if !self.custom() {
             return self.presets.get(self.choice).map(|(_, at)| *at);
         }
-        let naive = self.custom.read(cx).date_time().start()?;
+        let naive = from_civil(self.custom.read(cx).date_time().start()?)?;
         Some(crate::scheduled::local(naive)?.timestamp_millis())
     }
+}
+
+/// chrono's date as jiff's, which the date picker takes.
+fn civil_date(date: NaiveDate) -> civil::Date {
+    // Both hold every day of every year from -9999 to 9999.
+    civil::date(date.year() as i16, date.month() as i8, date.day() as i8)
+}
+
+/// The date picker's date and time as chrono's.
+fn from_civil(at: civil::DateTime) -> Option<chrono::NaiveDateTime> {
+    NaiveDate::from_ymd_opt(at.year().into(), at.month() as u32, at.day() as u32)?.and_hms_opt(
+        at.hour() as u32,
+        at.minute() as u32,
+        at.second() as u32,
+    )
 }
 
 /// Asks when to send: a preset (in an hour, tonight, tomorrow morning) or a
@@ -56,6 +72,7 @@ pub fn pick_time(
     let presets: Vec<(String, i64)> =
         crate::scheduled::presets(now).into_iter().map(|(label, at)| (label, at.timestamp_millis())).collect();
     let today = now.date_naive();
+    let (first, tomorrow) = (civil_date(today), civil_date(today + chrono::Duration::days(1)));
     // The time format's clock.
     let (hour_cycle, date_format) = match signal_backend::time_format::shown() {
         signal_backend::time_format::HourCycle::H12 => (HourCycle::H12, "%a, %b %-d, %Y %-I:%M %p"),
@@ -66,14 +83,13 @@ pub fn pick_time(
             .time_precision(TimePrecision::Minute)
             .hour_cycle(hour_cycle)
             .date_format(date_format)
-            .disabled_matcher(move |day: &chrono::NaiveDate| *day < today);
-        let start = (today + chrono::Duration::days(1)).and_time(NaiveTime::from_hms_opt(CUSTOM_HOUR, 0, 0).unwrap_or_default());
-        picker.set_date_time(start, window, cx);
+            .disabled_matcher(move |day: &civil::Date| *day < first);
+        picker.set_date_time(tomorrow.at(CUSTOM_HOUR, 0, 0, 0), window, cx);
         picker
     });
     let pick = cx.new(|_| PickTime { presets, choice: 0, custom, past: false });
     let on_pick = std::rc::Rc::new(on_pick);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let this = pick.read(cx);
         let rows = this.presets.iter().map(|(label, _)| label.clone()).chain(["Custom date and time".to_owned()]);
@@ -178,7 +194,7 @@ pub fn open_list(state: Entity<AppState>, conversation: ConversationId, window: 
         state,
         conversation,
     });
-    window.open_dialog(cx, move |dialog, _, _| dialog.title("Scheduled messages").w(px(460.)).child(list.clone()));
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| dialog.title("Scheduled messages").w(px(460.)).child(list.clone()));
 }
 
 impl Render for ScheduledList {

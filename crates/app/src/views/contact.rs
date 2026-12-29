@@ -108,7 +108,7 @@ fn clickable(id: &'static str, icon: IconName, label: impl IntoElement, palette:
 /// Desktop's "Profile names are not verified" explanation
 /// (`ProfileNameWarningModal`), for a person or a group.
 pub fn open_profile_name_warning(group: bool, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (intro, points): (&str, [&str; 4]) = if group {
             (
@@ -154,7 +154,7 @@ pub fn open_profile_name_warning(group: bool, window: &mut Window, cx: &mut App)
 pub fn open_about(state: Entity<AppState>, service_id: String, window: &mut Window, cx: &mut App) {
     let me = state.read(cx).our_aci() == Some(service_id.as_str());
     let info = ContactInfo::load(&state, service_id.clone(), cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let info_now = info.read(cx);
         let details = info_now.details.clone().unwrap_or_default();
@@ -268,7 +268,7 @@ pub fn open_contact(state: Entity<AppState>, service_id: String, group: Option<C
         return open_about(state, service_id, window, cx);
     }
     let info = ContactInfo::load(&state, service_id.clone(), cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let s = state.read(cx);
         let info_now = info.read(cx);
@@ -421,7 +421,7 @@ fn confirm_block(state: Entity<AppState>, chat: ConversationId, name: String, wi
 /// at a time, and "Donate to Signal" for donor badges.
 pub fn open_badges(state: Entity<AppState>, service_id: String, name: String, first_name: String, window: &mut Window, cx: &mut App) {
     let shown = cx.new(|_| 0usize);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let s = state.read(cx);
         let badges = s.badges.of(&service_id);
@@ -750,14 +750,12 @@ mod ui_tests {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(900.), px(4000.)) })),
                 ..Default::default()
             };
-            let (window, _) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(options, cx, |window, cx| {
-                        let picker = cx.new(|cx| crate::views::emoji_picker::EmojiPicker::new(state.clone(), window, cx));
-                        cx.new(|cx| crate::views::conversation::ConversationView::new(state, picker, id, window, cx))
-                    })
+            let (window, _) = crate::views::test_support::opened(cx, |cx| {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    let picker = cx.new(|cx| crate::views::emoji_picker::EmojiPicker::new(state.clone(), window, cx));
+                    cx.new(|cx| crate::views::conversation::ConversationView::new(state, picker, id, window, cx))
                 })
-                .unwrap();
+            });
             VisualTestContext::from_window(window, cx)
         };
         // Jordan is in our address book, and we share the hiking group.

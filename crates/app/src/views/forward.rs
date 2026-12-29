@@ -92,7 +92,7 @@ fn show(state: Entity<AppState>, message_ids: Vec<i64>, editable: Option<Message
         Draft { attachments: (0..message.attachments.len()).collect(), link_preview: message.link_preview.is_some(), message, body, _typing }
     });
     let forward = cx.new(|_| Forward { picked: BTreeSet::new(), draft, editing: false });
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, window, cx| {
         let palette = Palette::get(cx);
         let send = {
             let (state, forward, ids) = (state.clone(), forward.clone(), message_ids.clone());

@@ -985,7 +985,7 @@ pub fn open_at(state: Entity<AppState>, page: Page, window: &mut Window, cx: &mu
     let editor = cx.new(|cx| ProfileEditor::new(state, window, cx));
     editor.update(cx, |editor, cx| editor.go(page, window, cx));
     let shown = editor.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let title = editor.read(cx).title();
         dialog.title(title).w(px(440.)).child(editor.clone())
     });

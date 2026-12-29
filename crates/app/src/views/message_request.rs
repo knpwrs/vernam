@@ -90,7 +90,7 @@ pub(crate) fn confirm_or(
     cancel: Option<Run>,
 ) {
     let choices = Rc::new(choices);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let cancel = cancel.clone();
         let mut footer = DialogFooter::new()
             .child(div().debug_selector(|| "mr-cancel".into()).child(Button::new("mr-cancel").label("Cancel").outline().on_click(
@@ -121,7 +121,7 @@ pub(crate) fn confirm_or(
 
 /// Desktop's `AxoAlertDialog`: something to know, with "OK".
 pub(crate) fn notify(window: &mut Window, cx: &mut App, text: &'static str) {
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let ok = Button::new("notify-ok").label("OK").primary().on_click(|_, window, cx| window.close_all_dialogs(cx));
         dialog
             .w(px(440.))
@@ -358,7 +358,7 @@ pub enum TipsPage {
 /// Desktop's `SafetyTipsModal`.
 pub fn open_safety_tips(window: &mut Window, cx: &mut App) {
     let page = cx.new(|_| TipsPage::Summary);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let current = *page.read(cx);
         let go = |to: TipsPage| {
@@ -688,7 +688,7 @@ impl ReviewPerson {
 
 /// Desktop's direct review: the request (Delete, Block) and our contact.
 pub fn open_direct_review(state: Entity<AppState>, request: ReviewPerson, contact: ReviewPerson, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let chat = request.chat_or_new();
         let (delete_state, delete_chat) = (state.clone(), chat.clone());
@@ -761,7 +761,7 @@ pub fn open_group_review(
             if total == 1 { "member" } else { "members" }
         )
     };
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let rows = people.iter().enumerate().map(|(ix, person)| {
             let chat = person.chat_or_new();

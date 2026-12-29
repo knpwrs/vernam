@@ -229,7 +229,7 @@ pub fn open(state: Entity<AppState>, recipient: ConversationId, window: &mut Win
     })
     .detach();
     let shown = dialog.clone();
-    window.open_dialog(cx, move |d, window, cx| render(&dialog, d, window, cx));
+    crate::views::common::open_dialog(window, cx, move |d, window, cx| render(&dialog, d, window, cx));
     Some(shown)
 }
 

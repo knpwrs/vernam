@@ -949,11 +949,11 @@ mod tests {
             stickers: vec![sticker(0, "🔥"), sticker(1, "😀"), sticker(2, "☕")],
         };
         state.update(cx, |state, cx| state.handle(Event::Stickers(vec![pack]), cx));
-        let (window, picker) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| EmojiPicker::new(state.clone(), window, cx))
+        let (window, picker) = crate::views::test_support::opened(cx, |cx| {
+            let state = state.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| EmojiPicker::new(state, window, cx))
             })
-            .unwrap()
         });
         let ids = |picker: &EmojiPicker, cx: &App| {
             picker
@@ -1062,11 +1062,11 @@ mod tests {
         })
         .unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (_window, picker) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| EmojiPicker::new(state.clone(), window, cx))
+        let (_window, picker) = crate::views::test_support::opened(cx, |cx| {
+            let state = state.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| EmojiPicker::new(state, window, cx))
             })
-            .unwrap()
         });
         // A search is in flight for "cats"; its answer arrives.
         picker.update(cx, |p, _| p.gif_query = Some("cats".into()));

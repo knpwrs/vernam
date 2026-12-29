@@ -181,7 +181,7 @@ pub fn render(state: &Entity<AppState>, chat: Option<ConversationId>, palette: P
 /// default only) or "Reset all chat colors" (every chat too); for a chat,
 /// "Reset" (every chat).
 fn confirm_reset(state: Entity<AppState>, global: bool, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let reset = |id: &'static str, label: &'static str, edits: Vec<ChatColorEdit>, state: Entity<AppState>| {
             Button::new(id).label(label).primary().on_click(move |_, window, cx| {
                 for edit in &edits {
@@ -384,7 +384,7 @@ pub fn open_editor(
     let start = existing.as_ref().map_or(CustomColor::ULTRAMARINE_ISH, |(_, c)| *c);
     let editor = cx.new(|cx| ColorEditor::new(start, cx));
     let shown = editor.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let (editor_save, state, chat, existing) = (editor.clone(), state.clone(), chat.clone(), existing.clone());
         dialog.title("Custom Color").w(px(440.)).child(editor.clone()).footer(
             DialogFooter::new()
@@ -422,7 +422,7 @@ pub fn save_edits(color: CustomColor, chat: Option<ConversationId>, existing: Op
 
 /// Desktop's chat color panel for one chat (from its settings).
 pub fn open_for_chat(state: Entity<AppState>, chat: ConversationId, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         dialog.title("Chat Color").w(px(460.)).child(render(&state, Some(chat.clone()), palette, cx))
     });

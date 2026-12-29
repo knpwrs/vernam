@@ -441,7 +441,7 @@ mod tests {
         use gpui_kit::{AppContext as _, VisualTestContext, WindowBounds, WindowOptions, size};
         cx.update(gpui_kit::init);
         let image = ViewedImage { path: PathBuf::from("/nonexistent.png"), size: Some((4000, 3000)), file_name: None, content_type: "image/png".into(), view_once: false, in_chat: None };
-        let (window, viewer) = cx.update(|cx| {
+        let (window, viewer) = crate::views::test_support::opened(cx, |cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
                     origin: Default::default(),
@@ -449,7 +449,7 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| ImageViewer::new(image, None, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|cx| ImageViewer::new(image, None, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let shown = |cx: &mut VisualTestContext| {
@@ -533,8 +533,8 @@ mod tests {
         let path = dir.path().join("copy.png");
         std::fs::write(&path, b"").unwrap();
         let image = ViewedImage { path: path.clone(), size: Some((10, 10)), file_name: None, content_type: "image/png".into(), view_once: true, in_chat: None };
-        let (window, viewer) = cx.update(|cx| {
-            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|cx| ImageViewer::new(image, None, cx))).unwrap()
+        let (window, viewer) = crate::views::test_support::opened(cx, |cx| {
+            gpui_kit::open_window(Default::default(), cx, move |_, cx| cx.new(|cx| ImageViewer::new(image, None, cx)))
         });
         // Only the window holds it now.
         drop(viewer);

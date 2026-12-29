@@ -101,7 +101,7 @@ pub fn open(state: Entity<AppState>, conversation: ConversationId, window: &mut 
         });
     })
     .detach();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let tab = model.read(cx).tab;
         let messages = model.read(cx).messages.clone();

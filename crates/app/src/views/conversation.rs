@@ -5600,7 +5600,7 @@ fn open_pin_dialog(state: Entity<AppState>, message_id: i64, pinned: usize, disa
     use gpui_kit::component::dialog::DialogFooter;
     const CHOICES: [(&str, Option<u32>); 4] = signal_backend::message_actions::PIN_DURATIONS;
     let choice = cx.new(|_| 0usize);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let picked = *choice.read(cx);
         let (state, confirm) = (state.clone(), choice.clone());
@@ -5770,7 +5770,7 @@ fn confirm_delete(
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
     let count = message_ids.len();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (one, these) = if count == 1 { ("message", "this message") } else { ("messages", "these messages") };
         let (mine, for_all) = (state.clone(), state.clone());
@@ -5830,7 +5830,7 @@ fn confirm_admin_delete(state: Entity<AppState>, message_ids: Vec<i64>, window: 
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
     let these = if message_ids.len() == 1 { "this message" } else { "these messages" };
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (back, confirm) = (state.clone(), state.clone());
         let (back_ids, ids) = (message_ids.clone(), message_ids.clone());
@@ -6397,7 +6397,7 @@ mod tests {
         height: f32,
     ) -> (VisualTestContext, Entity<ConversationView>) {
         let id = ConversationId(id.into());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = crate::views::test_support::opened(cx, |cx| {
             let state = crate::state::new_state(backend.clone(), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds {
@@ -6406,11 +6406,10 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let picker = cx.new(|cx| EmojiPicker::new(state.clone(), window, cx));
                 cx.new(|cx| ConversationView::new(state, picker, id, window, cx))
             })
-            .unwrap()
         });
         (VisualTestContext::from_window(window, cx), view)
     }
@@ -7793,12 +7792,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        let (window, view) = crate::views::test_support::opened(cx, |cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
                 let picker = cx.new(|cx| EmojiPicker::new(state.clone(), window, cx));
                 cx.new(|cx| ConversationView::new(state.clone(), picker, ConversationId(GROUP.into()), window, cx))
             })
-            .unwrap()
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, cx| {
@@ -7976,12 +7974,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(Default::default(), cx, |window, cx| {
+        let (window, view) = crate::views::test_support::opened(cx, |cx| {
+            gpui_kit::open_window(Default::default(), cx, move |window, cx| {
                 let picker = cx.new(|cx| EmojiPicker::new(state.clone(), window, cx));
                 cx.new(|cx| ConversationView::new(state.clone(), picker, ConversationId(GROUP.into()), window, cx))
             })
-            .unwrap()
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, cx| {
@@ -8235,16 +8232,16 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let (window, chat) = cx.update(|cx| {
+        let (window, chat) = crate::views::test_support::opened(cx, |cx| {
+            let (state, id) = (state.clone(), id.clone());
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(900.), px(400.)) })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let picker = cx.new(|cx| EmojiPicker::new(state.clone(), window, cx));
                 cx.new(|cx| ConversationView::new(state.clone(), picker, id.clone(), window, cx))
             })
-            .unwrap()
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let line = bounds(&mut cx, "unread-line".into());

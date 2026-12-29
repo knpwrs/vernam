@@ -66,7 +66,7 @@ fn show(
 ) {
     let sealed = sealed_sender(state.read(cx), &message);
     let indicators = state.read(cx).prefs.flag(signal_backend::AccountSetting::SealedSenderIndicators);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let row = |label: &'static str, value: String| {
             div()

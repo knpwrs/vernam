@@ -1314,10 +1314,9 @@ mod tests {
             Backend::start(Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() })
                 .unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, _sidebar) = cx.update(|cx| {
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let alice = ConversationId("d:00000000-0000-4000-8000-00000000a11c".into());
         for _ in 0..200 {
@@ -1361,10 +1360,9 @@ mod tests {
         })
         .unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, sidebar) = cx.update(|cx| {
+        let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         // The demo seeds its database in the background; reload until it's there.
         for _ in 0..200 {
@@ -1412,10 +1410,9 @@ mod tests {
         })
         .unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, sidebar) = cx.update(|cx| {
+        let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let dana = ConversationId("d:00000000-0000-4000-8000-0000000000d5".into());
@@ -1463,10 +1460,9 @@ mod tests {
         let config = Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() };
         let (backend, _events) = Backend::start(config).unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, sidebar) = cx.update(|cx| {
+        let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let hikes = ConversationId("g:0000000000000000000000000000000000000000000000000000000000000001".into());
@@ -1531,10 +1527,9 @@ mod tests {
             })
             .detach();
         });
-        let (window, _sidebar) = cx.update(|cx| {
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let shown = |cx: &mut VisualTestContext| {
@@ -1572,10 +1567,9 @@ mod tests {
         let config = Config { data_dir: dir.path().to_owned(), db_key: [7; 32], device_name: "test".into(), demo: true, former_data_dirs: Vec::new(), call_lines: Default::default() };
         let (backend, _events) = Backend::start(config).unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, sidebar) = cx.update(|cx| {
+        let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
-                .unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         sidebar.update_in(&mut cx, |sidebar, _, _| {
@@ -1605,9 +1599,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(340.), px(300.)) })),
             ..Default::default()
         };
-        let (window, sidebar) = cx.update(|cx| {
+        let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         for _ in 0..300 {
@@ -1661,7 +1655,7 @@ mod tests {
             call_lines: Default::default(),
         })
         .unwrap();
-        let (window, _sidebar) = cx.update(|cx| {
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
             let state = crate::state::new_state(backend.clone(), cx);
             // The gear is in the header while the tabs are hidden (on the
             // tabs otherwise).
@@ -1674,7 +1668,7 @@ mod tests {
                 })),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
         });
         cx.run_until_parked();
 

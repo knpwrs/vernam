@@ -64,7 +64,7 @@ fn learn_more_dialog(
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
     use gpui_kit::prelude::*;
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = crate::theme::Palette::get(cx);
         dialog
             .title(title)

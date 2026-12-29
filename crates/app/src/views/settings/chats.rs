@@ -176,7 +176,7 @@ pub(super) fn render(settings: &Entity<Settings>, palette: Palette, cx: &mut App
 /// does. Cancel leaves it on.
 fn confirm_keep_deleted_off(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::dialog::DialogFooter;
-    window.open_dialog(cx, move |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _| {
         let (keep, erase) = (state.clone(), state.clone());
         dialog
             .w(px(420.))

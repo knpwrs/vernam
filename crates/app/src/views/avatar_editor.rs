@@ -837,7 +837,7 @@ impl Render for AvatarEditor {
 /// untitled default): Cancel keeps it open, Discard closes both.
 fn confirm_discard(window: &mut Window, cx: &mut gpui_kit::App) {
     use gpui_kit::component::dialog::DialogFooter;
-    window.open_dialog(cx, |dialog, _, _| {
+    crate::views::common::open_dialog(window, cx, |dialog, _, _| {
         dialog
             .w(px(360.))
             .child(div().debug_selector(|| "avatar-editor-discard".into()).text_sm().child("Would you like to discard these changes?"))
@@ -884,7 +884,7 @@ pub fn open_dialog(
     let editor = cx.new(|cx| AvatarEditor::new("avatar-editor", list, current.map(|(jpeg, _)| jpeg), has_current, current_view, placeholder, dir, on_list, cx));
     let on_save = Rc::new(on_save);
     let shown = editor.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let footer = shown.read(cx).footer(cx);
         let (save, on_save, closing, cancelling) = (shown.clone(), on_save.clone(), shown.clone(), shown.clone());
         // Escape, a click outside and the close button come here: in the
@@ -1002,7 +1002,9 @@ mod tests {
 
     fn open_editor(cx: &mut gpui_kit::TestAppContext) -> Opened {
         cx.update(gpui_kit::init);
-        let window = cx.update(|cx| gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank)).unwrap().0);
+        let (window, _) = crate::views::test_support::opened(cx, |cx| {
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank))
+        });
         let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
         let saved = Rc::new(std::cell::RefCell::new(None));
         let kept = Rc::new(std::cell::RefCell::new(None));

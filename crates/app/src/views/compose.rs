@@ -582,7 +582,7 @@ impl Compose {
         let focus = search.clone();
         let countries = Rc::new(signal_backend::countries::countries());
         let entity = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
             let palette = Palette::get(cx);
             let term = search.read(cx).value().to_string();
             let rows = country_matches(&countries, &term).into_iter().map(|ix| {
@@ -1900,9 +1900,9 @@ mod tests {
                 })
                 .detach();
             });
-            let (window, sidebar) = cx.update(|cx| {
+            let (window, sidebar) = crate::views::test_support::opened(cx, |cx| {
                 let state = state.clone();
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Sidebar::new(state, window, cx))).unwrap()
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| Sidebar::new(state, window, cx)))
             });
             let mut cx = VisualTestContext::from_window(window, cx);
             wait(&mut cx, |cx| state.read_with(cx, |s, _| s.our_aci().is_some() && s.conversations.len() > 3));

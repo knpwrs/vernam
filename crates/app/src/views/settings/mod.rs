@@ -135,7 +135,7 @@ pub(crate) fn show(state: Entity<AppState>, page: Page, window: &mut Window, cx:
     state.update(cx, |s, cx| s.refresh_open_at_login(cx));
     let settings = cx.new(|_| Settings { state, page, folder_editor: None });
     let shown = settings.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, window, cx| {
         dialog.title("Settings").w(px(780.)).child(render(&settings, window, cx))
     });
     Some(shown)

@@ -281,30 +281,33 @@ fn main() -> Result<()> {
             }
         });
 
-        // Desktop's `open-url` (app/main.main.ts): the window comes forward
-        // and the link opens, in the account it shows.
-        cx.spawn(async move |cx| {
-            while let Some(url) = links.next().await {
-                cx.update(|cx| {
-                    main_window::show(cx);
-                    if let Some(state) = accounts::active_state(cx) {
-                        state.update(cx, |state, cx| state.open_link_from_system(url, cx));
-                    }
-                });
-            }
-        })
-        .detach();
-
         // Opens without taking focus from whatever you're typing in (for
         // screenshots and scripted runs).
         let background = std::env::var_os("SIGNAL_GPUI_BACKGROUND").is_some();
-        if let Err(e) = main_window::open(accounts, window_dir.clone(), background, cx) {
-            tracing::error!("failed to open window: {e:#}");
-            cx.quit();
-        }
-        if !background {
-            cx.activate(true);
-        }
+        main_window::open(accounts.clone(), window_dir.clone(), background, cx);
+        main_window::when_open(cx, move |window, cx| {
+            if window.is_none() {
+                cx.quit();
+                return;
+            }
+            accounts.update(cx, |accounts, _| accounts.window_is_up());
+            // Desktop's `open-url` (app/main.main.ts): the window comes forward
+            // and the link opens, in the account it shows.
+            cx.spawn(async move |cx| {
+                while let Some(url) = links.next().await {
+                    cx.update(|cx| {
+                        main_window::show(cx);
+                        if let Some(state) = accounts::active_state(cx) {
+                            state.update(cx, |state, cx| state.open_link_from_system(url, cx));
+                        }
+                    });
+                }
+            })
+            .detach();
+            if !background {
+                cx.activate(true);
+            }
+        });
     });
     Ok(())
 }

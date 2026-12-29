@@ -47,7 +47,7 @@ pub fn show(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     let model = cx.new(|_| DebugLog { backend, phase: Phase::Loading, log: None, preview: SharedString::default() });
     collect(&state, &model, cx);
 
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let model = model.clone();
         let this = model.read(cx);
@@ -278,8 +278,8 @@ mod tests {
         })
         .unwrap();
         let state = cx.update(|cx| crate::state::new_state(backend.clone(), cx));
-        let (window, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap()
+        let (window, _) = crate::views::test_support::opened(cx, |cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| cx.new(|_| gpui_kit::Empty))
         });
         cx.update_window(window, |_, window, cx| open(state.clone(), window, cx)).unwrap();
         let mut cx = VisualTestContext::from_window(window, cx);

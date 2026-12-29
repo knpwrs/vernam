@@ -130,12 +130,10 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1100.), px(760.)) })),
             ..Default::default()
         };
-        let (window, view) = cx
-            .update(|cx| {
-                let accounts = accounts.clone();
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| WindowView::new(accounts, window, cx)))
-            })
-            .unwrap();
+        let (window, view) = crate::views::test_support::opened(cx, |cx| {
+            let accounts = accounts.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| WindowView::new(accounts, window, cx)))
+        });
         let mut vcx = VisualTestContext::from_window(window, cx);
         let vcx = &mut vcx;
         let states: Vec<_> = accounts.read_with(vcx, |accounts, _| accounts.list.iter().map(|a| a.state.clone()).collect());

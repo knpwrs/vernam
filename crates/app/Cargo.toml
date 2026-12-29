@@ -2,6 +2,8 @@
 name = "signal-gpui"
 version.workspace = true
 edition.workspace = true
+# gpui 0.3 uses str::trim_prefix, stable since then.
+rust-version = "1.100"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -56,6 +58,8 @@ unicode-properties = { version = "0.1", default-features = false, features = ["g
 # "New chat" searches names without their diacritics, as Desktop's
 # toSearchableTokens does (NFD).
 unicode-normalization = "0.1"
+# The date picker's dates (already in the build, through gpui-kit).
+jiff = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Notifications (UserNotifications), with an inline reply field.
@@ -80,7 +84,7 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # macOS's text system for the rich input's layout tests: the default test
 # platform measures every font alike. Already built as part of gpui-kit.
-gpui-pre-apple = { version = "=0.3.11", features = ["font-kit"] }
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 
 [build-dependencies]
 serde_json.workspace = true

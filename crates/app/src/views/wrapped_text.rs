@@ -4,7 +4,7 @@
 //! could wrap), which left a lone `?` at the start of a row. UAX #14 never
 //! breaks before closing punctuation, and breaks after `/` and `?` in URLs.
 //!
-//! gpui-pre 0.3.11 breaks at UAX #14 opportunities too, but still fits
+//! gpui (since gpui-pre 0.3.11) breaks at UAX #14 opportunities too, but fits
 //! rows differently: it adds up each character's width rather than
 //! measuring the shaped line, so an emoji joined with ZWJ counts as all of
 //! its parts, and a row's trailing space counts against its width instead
@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ShapedLine, SharedString, Size, Style, TextRun, WhiteSpace, Window, point,
 };
 use unicode_linebreak::{BreakOpportunity, linebreaks};
@@ -182,14 +182,6 @@ fn squeeze(text: &str, xs: &[Pixels], start: usize, width: Pixels) -> usize {
         cut = Some(after);
     }
     cut.unwrap_or(text.len())
-}
-
-impl IntoElement for WrappedText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for WrappedText {
@@ -416,7 +408,7 @@ mod tests {
     }
 
     impl gpui_kit::Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
             use gpui_kit::{ParentElement as _, Styled as _};
             let run = TextRun {
                 len: self.text.len(),
@@ -439,9 +431,9 @@ mod tests {
     fn mount(cx: &mut gpui_kit::TestAppContext, text: &'static str, width: f32) -> Mounted {
         cx.update(gpui_kit::init);
         let (laid, clicked) = (Rc::<RefCell<Option<Laid>>>::default(), Rc::<Cell<Option<usize>>>::default());
-        let window = cx.update(|cx| {
+        let window = crate::views::test_support::opened(cx, |cx| {
             let host = Host { text, width, laid: laid.clone(), clicked: clicked.clone() };
-            gpui_kit::open_window(Default::default(), cx, |_, cx| cx.new(|_| host)).unwrap()
+            gpui_kit::open_window(Default::default(), cx, move |_, cx| cx.new(|_| host))
         });
         let mut vcx = gpui_kit::VisualTestContext::from_window(window.0, cx);
         vcx.update(|window, _| window.refresh());
@@ -466,7 +458,7 @@ mod tests {
             let mut cx = gpui_kit::TestAppContext::build_with_text_system(
                 gpui_kit::TestDispatcher::new(0),
                 None,
-                std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+                std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
             );
             let (_vcx, laid, _) = mount(&mut cx, TEXT, width as f32);
             let laid = laid.borrow();

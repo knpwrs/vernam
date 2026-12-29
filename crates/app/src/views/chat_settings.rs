@@ -77,7 +77,7 @@ pub fn open(state: Entity<AppState>, conversation: Conversation, window: &mut Wi
         })
         .detach();
     }
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let editable = group && conversation.can_edit_info && !conversation.left;
         let nickname = nickname.read(cx).clone();

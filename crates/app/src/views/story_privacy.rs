@@ -219,7 +219,7 @@ pub(crate) fn show(
     })
     .detach();
     let shown = privacy.clone();
-    window.open_dialog(cx, move |dialog, window, cx| render(&privacy, dialog, window, cx));
+    crate::views::common::open_dialog(window, cx, move |dialog, window, cx| render(&privacy, dialog, window, cx));
     Some(shown)
 }
 

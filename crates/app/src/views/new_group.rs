@@ -121,7 +121,7 @@ fn open_picker(state: Entity<AppState>, adding: Adding, window: &mut Window, cx:
     };
     let group = adding.conversation;
     let picked = picking.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let needle = search.read(cx).value().trim().to_lowercase();
         let chosen = picking.read(cx).chosen.clone();
@@ -288,9 +288,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(900.)) })),
             ..Default::default()
         };
-        let (window, _root) = cx.update(|cx| {
+        let (window, _root) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::views::root::RootView::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| crate::views::root::RootView::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let wait = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn(&mut VisualTestContext) -> bool| {

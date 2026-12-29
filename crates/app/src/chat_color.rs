@@ -4,7 +4,7 @@
 //! `getChatBubbleColorData` turns them into CSS.
 
 use gpui_kit::{
-    A11ySubtreeBuilder, App, Background, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    A11ySubtreeBuilder, App, Background, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     Pixels, Rgba, Size, Styled, Window, linear_color_stop, linear_gradient, rgb,
 };
 use signal_store::{ChatColor, CustomColor, HueSaturation};
@@ -100,14 +100,6 @@ impl<E: Element + Styled> WindowFillExt for E {}
 pub struct WindowFill<E> {
     element: E,
     fill: BubbleFill,
-}
-
-impl<E: Element + Styled> IntoElement for WindowFill<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl<E: Element + Styled> Element for WindowFill<E> {

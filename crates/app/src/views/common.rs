@@ -30,6 +30,52 @@ pub fn avatar(name: &str, color: u8, size: Pixels) -> Div {
     }
 }
 
+/// Opens a dialog, the keyboard on the dialog itself: Enter and Space do
+/// nothing to its controls until Tab reaches one. gpui-component gives the
+/// keyboard to a dialog's first control, which can be "Send now" or the
+/// switch that turns a group's link off. Desktop's modals start on their
+/// close button (`FocusScope` in `ts/components/ModalHost.dom.tsx`), which
+/// here comes last. A control focused right after this keeps the keyboard.
+pub fn open_dialog(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    build: impl Fn(gpui_kit::component::dialog::Dialog, &mut gpui_kit::Window, &mut gpui_kit::App) -> gpui_kit::component::dialog::Dialog + 'static,
+) {
+    use gpui_kit::component::WindowExt as _;
+    let opened = std::rc::Rc::new(std::cell::Cell::new(None::<gpui_kit::FocusHandle>));
+    let first = opened.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if let Some(dialog) = first.take()
+            && dialog.is_focused(window)
+        {
+            // gpui-component moves it in a `defer` of this same draw, which
+            // may come after this one: go after both.
+            window.defer(cx, move |window, cx| window.defer(cx, move |window, cx| dialog.focus(window, cx)));
+        }
+        build(dialog, window, cx)
+    });
+    // Opening focused the dialog; it's built once it draws.
+    opened.set(window.focused(cx));
+}
+
+/// Draws `child` over everything in the dialog it's in (or the window,
+/// outside one), as the kit's own popups are. A plain `deferred` in a
+/// dialog is painted behind it. Its own element, since only what renders
+/// inside the dialog knows which one that is; the closure that builds the
+/// dialog runs outside it.
+#[derive(IntoElement)]
+pub struct Floating(AnyElement);
+
+pub fn floating(child: impl IntoElement) -> Floating {
+    Floating(child.into_any_element())
+}
+
+impl RenderOnce for Floating {
+    fn render(self, _: &mut gpui_kit::Window, _: &mut gpui_kit::App) -> impl IntoElement {
+        gpui_kit::deferred(self.0).with_priority(gpui_kit::base::layer_priority(gpui_kit::base::POPUP_PRIORITY))
+    }
+}
+
 /// The room left at the window's top for the macOS traffic lights (Desktop's
 /// `--title-bar-drag-area-height`): content in the leftmost pane starts
 /// below them, and in full screen, where they're gone, at the top.

@@ -14,7 +14,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    window.open_dialog(cx, |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, |dialog, _, cx| {
         let palette = Palette::get(cx);
         dialog.title("Keyboard Shortcuts").w(px(560.)).child(
             div()

@@ -613,7 +613,7 @@ fn open_edit_name(state: Entity<AppState>, room_id: String, name: String, window
         input
     });
     let title = if name.trim().is_empty() { "Add call name" } else { "Edit call name" };
-    window.open_dialog(cx, move |dialog, _, _cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, _cx| {
         let (state, input_now, room) = (state.clone(), input.clone(), room_id.clone());
         dialog
             .title(title)
@@ -633,7 +633,7 @@ fn open_edit_name(state: Entity<AppState>, room_id: String, name: String, window
 
 /// Desktop's "Delete call link?", or removing a link we only joined.
 fn confirm_delete(state: Entity<AppState>, room_id: String, admin: bool, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let (state, room) = (state.clone(), room_id.clone());
         let asked = signal_backend::call_text::delete_link(admin);
@@ -658,7 +658,7 @@ fn confirm_delete(state: Entity<AppState>, room_id: String, admin: bool, window:
 /// call links for everyone.
 fn confirm_clear(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     let links = state.read(cx).call_links.iter().any(CallLink::is_admin);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let state = state.clone();
         let asked = signal_backend::call_text::clear_history(links);
@@ -687,7 +687,7 @@ fn callable(chat: &Conversation) -> bool {
 /// voice button (1:1 only) and a video button.
 pub fn open_new_call(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let query = search.read(cx).value().trim().to_lowercase();
         let chats: Vec<Conversation> = state
@@ -757,7 +757,7 @@ pub fn open_new_call(state: Entity<AppState>, window: &mut Window, cx: &mut App)
 fn open_share_link(state: Entity<AppState>, url: String, window: &mut Window, cx: &mut App) {
     let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
     let picked = cx.new(|_| std::collections::BTreeSet::<ConversationId>::new());
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let query = search.read(cx).value().trim().to_lowercase();
         let chosen = picked.read(cx).clone();
@@ -881,9 +881,9 @@ mod tests {
     #[gpui_kit::test]
     fn the_list_searches_and_filters_by_missed(cx: &mut TestAppContext) {
         let (backend, state, _dir) = start(cx);
-        let (window, pane) = cx.update(|cx| {
+        let (window, pane) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| CallsPane::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| CallsPane::new(state, window, cx)))
         });
         // The demo's calls: Maya's video call, Sam's missed call, our "Book club" link.
         wait(cx, &mut |cx| {
@@ -922,9 +922,9 @@ mod tests {
     #[gpui_kit::test]
     fn a_new_link_opens_its_details_and_can_be_renamed_and_deleted(cx: &mut TestAppContext) {
         let (backend, state, _dir) = start(cx);
-        let (_window, pane) = cx.update(|cx| {
+        let (_window, pane) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| CallsPane::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| cx.new(|cx| CallsPane::new(state, window, cx)))
         });
         wait(cx, &mut |cx| state.read_with(cx, |s, _| !s.call_links.is_empty()));
         state.read_with(cx, |s, _| s.send(Command::CreateCallLink));
@@ -940,9 +940,9 @@ mod tests {
         assert_eq!(state.read_with(cx, |s, _| s.tab), NavTab::Calls);
 
         // Its details, beside the list.
-        let details = cx.update(|cx| {
+        let (details, _) = crate::views::test_support::opened(cx, |cx| {
             let (state, pane) = (state.clone(), pane.clone());
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|cx| CallDetails::new(state, pane, cx))).unwrap().0
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| cx.new(|cx| CallDetails::new(state, pane, cx)))
         });
         let mut vcx = VisualTestContext::from_window(details, cx);
         vcx.update(|window, _| window.refresh());

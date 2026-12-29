@@ -766,9 +766,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(700.)) })),
             ..Default::default()
         };
-        let (window, root) = cx.update(|cx| {
+        let (window, root) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| RootView::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| RootView::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let mut handle = None;
@@ -829,9 +829,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(900.)) })),
             ..Default::default()
         };
-        let (window, root) = cx.update(|cx| {
+        let (window, root) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| RootView::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| RootView::new(state, window, cx)))
         });
         let mut cx = VisualTestContext::from_window(window, cx);
         let wait = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn(&mut VisualTestContext) -> bool| {
@@ -893,9 +893,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(900.)) })),
             ..Default::default()
         };
-        let (window, root) = cx.update(|cx| {
+        let (window, root) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| RootView::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| RootView::new(state, window, cx)))
         });
         (VisualTestContext::from_window(window, cx), state, root, backend, dir)
     }

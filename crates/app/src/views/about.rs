@@ -46,7 +46,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 
 /// Opens on top of whatever dialog is showing (e.g. from Settings).
 pub fn show(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, |dialog, _, cx| {
         let palette = Palette::get(cx);
         let source = format!("Source code: {REPOSITORY}");
         dialog.title("About Vernam").w(px(440.)).child(
@@ -96,7 +96,7 @@ pub fn show(window: &mut Window, cx: &mut App) {
 }
 
 fn open_notices(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, |dialog, _, cx| {
         let palette = Palette::get(cx);
         let lines = notice_lines();
         dialog.title("Third-party notices").w(px(760.)).child(

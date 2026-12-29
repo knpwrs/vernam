@@ -148,7 +148,7 @@ fn access_choice(id: &'static str, admins_only: bool, state: &Entity<AppState>, 
 /// Desktop's `GroupV2Permissions`: who may edit details, add people, and
 /// send messages. Admins only.
 pub fn open_permissions(state: Entity<AppState>, group: ConversationId, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let Some(chat) = current(&state, &group, cx) else { return dialog };
         let row = |kind: PermissionKind, id: &'static str| {
@@ -176,7 +176,7 @@ pub fn open_permissions(state: Entity<AppState>, group: ConversationId, window: 
 /// Desktop's `GroupLinkManagement`: admins turn the link on or off, reset
 /// it and choose approval; anyone may copy it while it's on.
 pub fn open_link(state: Entity<AppState>, group: ConversationId, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let me = our_aci(&state, cx);
         let Some(chat) = current(&state, &group, cx) else { return dialog };
@@ -281,7 +281,7 @@ pub fn open_requests(state: Entity<AppState>, group: ConversationId, window: &mu
         })
         .unwrap_or_default();
     let names = load_names(&state, ids, cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let me = our_aci(&state, cx);
         let Some(chat) = current(&state, &group, cx) else { return dialog };
@@ -496,7 +496,7 @@ pub fn composer_replacement(state: &Entity<AppState>, chat: &Conversation, palet
 /// Desktop's `AnnouncementsOnlyGroupBannerAdminsDialog`: "Message an admin".
 fn open_admins(state: Entity<AppState>, admins: Vec<String>, window: &mut Window, cx: &mut App) {
     let names = load_names(&state, admins.clone(), cx);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let names = names.read(cx).clone();
         let rows = admins.iter().map(|aci| {
@@ -529,7 +529,7 @@ fn open_admins(state: Entity<AppState>, admins: Vec<String>, window: &mut Window
 /// Desktop's `GroupV2JoinDialog`: the group a link leads to, and joining
 /// (or asking to).
 pub fn open_join(state: Entity<AppState>, preview: std::rc::Rc<signal_backend::GroupLinkPreview>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let members = group_actions::member_count(preview.member_count);
         let (prompt, join) = group_actions::join_prompt(preview.approval);
@@ -663,9 +663,9 @@ mod tests {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(900.)) })),
             ..Default::default()
         };
-        let (window, _root) = cx.update(|cx| {
+        let (window, _root) = crate::views::test_support::opened(cx, |cx| {
             let state = state.clone();
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::views::root::RootView::new(state, window, cx))).unwrap()
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| crate::views::root::RootView::new(state, window, cx)))
         });
         (VisualTestContext::from_window(window, cx), state, backend, dir)
     }
@@ -751,6 +751,36 @@ mod tests {
         click_at(cx, "permission-edit-info-admins");
         until(cx, &state, HOUSE, "admin-only details", |c| c.group_state.info_admins_only);
         cx.update(|window, cx| window.close_all_dialogs(cx));
+        backend.shutdown();
+    }
+
+    /// A dialog opens with the keyboard on itself, so the Enter or Space
+    /// that would dismiss it doesn't turn the link on or off.
+    #[gpui_kit::test]
+    fn enter_and_space_leave_a_dialogs_first_control_alone(cx: &mut TestAppContext) {
+        let (mut cx, state, backend, _dir) = demo(cx);
+        let cx = &mut cx;
+        let house = ConversationId(HOUSE.into());
+        until(cx, &state, HOUSE, "the house group's link", |c| c.group_state.link.is_some());
+        let on = true;
+        for key in ["space", "enter"] {
+            cx.update(|window, cx| open_link(state.clone(), house.clone(), window, cx));
+            wait(cx, "the dialog", &|cx| cx.debug_bounds("group-link-toggle").is_some());
+            crate::views::test_support::tap(cx, key);
+            for _ in 0..20 {
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                assert_eq!(chat(cx, &state, HOUSE).unwrap().group_state.link.is_some(), on, "{key}");
+            }
+            cx.update(|window, cx| window.close_all_dialogs(cx));
+            cx.run_until_parked();
+        }
+        // Tab still reaches it.
+        cx.update(|window, cx| open_link(state.clone(), house.clone(), window, cx));
+        wait(cx, "the dialog", &|cx| cx.debug_bounds("group-link-toggle").is_some());
+        crate::views::test_support::tap(cx, "tab");
+        crate::views::test_support::tap(cx, "space");
+        until(cx, &state, HOUSE, "the link to change", |c| c.group_state.link.is_some() != on);
         backend.shutdown();
     }
 

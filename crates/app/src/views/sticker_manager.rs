@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, AnyElement, App, Entity, FontWeight, SharedString, TestSupportExt as _, Window, anchored, deferred, div, img, px,
+    Anchor, AnyElement, App, Entity, FontWeight, SharedString, TestSupportExt as _, Window, anchored, div, img, px,
 };
 use signal_backend::Command;
 use signal_backend::stickers::StickerPackSummary;
@@ -205,7 +205,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     state.read(cx).send(Command::LoadStickerManager);
     let tab = cx.new(|_| Tab::default());
     let show_hidden = cx.new(|_| false);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let current = *tab.read(cx);
         let view = state.read(cx).sticker_manager.clone().unwrap_or_default();
@@ -444,15 +444,13 @@ fn preview_sticker(
         .when(open, |d| {
             // Desktop's popover: above the sticker, 11px off it.
             d.child(div().absolute().top_0().left(px(36.)).child(
-                deferred(
+                crate::views::common::floating(
                     anchored()
                         .anchor(Anchor::BottomCenter)
                         .offset(gpui_kit::point(px(0.), px(-11.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(card()),
-                )
-                // Over the dialog it's in, as the kit's own popups are.
-                .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                ),
             ))
         })
         .into_any_element()
@@ -463,7 +461,7 @@ fn preview_sticker(
 /// Stickers.
 pub fn open_preview(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
     let detail = Rc::new(RefCell::new(Detail::default()));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let preview = state.read(cx).sticker_preview.clone();
         let dialog = dialog.title("Sticker Pack").w(px(440.));
@@ -651,6 +649,7 @@ mod tests {
         assert!(!shows(&mut cx, "sticker-detail-0"));
         click_at(&mut cx, "sticker-preview-sticker-0");
         assert!(shows(&mut cx, "sticker-detail-0"));
+        assert!(crate::views::test_support::painted_over_dialog(&mut cx, 296., 440.));
         press(&mut cx, "sticker-detail-favorite-0");
         wait(&mut cx, "the favorite", &mut |cx| {
             cx.read(|cx| state.read(cx).favorite_sticker_ids.contains(&(shapes.id.clone(), 0)))

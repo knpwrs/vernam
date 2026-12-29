@@ -18,21 +18,18 @@ impl Render for Host {
 
 fn mount(cx: &mut TestAppContext) -> (VisualTestContext, Entity<RichInput>) {
     cx.update(gpui_kit::init);
-    let (window, input) = cx.update(|cx| {
+    let (window, host) = crate::views::test_support::opened(cx, |cx| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(600.), px(400.)) })),
             ..Default::default()
         };
-        let mut input = None;
-        let window = gpui_kit::open_window(options, cx, |window, cx| {
-            let entity = cx.new(|cx| RichInput::new(window, cx).auto_grow(1, 4).text_size(px(14.5), px(20.)).placeholder("Message"));
-            input = Some(entity.clone());
-            cx.new(|_| Host { input: entity })
+        gpui_kit::open_window(options, cx, |window, cx| {
+            let input = cx.new(|cx| RichInput::new(window, cx).auto_grow(1, 4).text_size(px(14.5), px(20.)).placeholder("Message"));
+            cx.new(|_| Host { input })
         })
-        .unwrap();
-        (window, input.unwrap())
     });
-    let mut vcx = VisualTestContext::from_window(window.0, cx);
+    let input = host.read_with(cx, |host, _| host.input.clone());
+    let mut vcx = VisualTestContext::from_window(window, cx);
     let focus = vcx.update(|_, cx| input.read(cx).focus_handle.clone());
     vcx.update(|window, cx| window.focus(&focus, cx));
     draw(&mut vcx);
@@ -69,7 +66,7 @@ fn real_text() -> TestAppContext {
     TestAppContext::build_with_text_system(
         gpui_kit::TestDispatcher::new(0),
         None,
-        std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()),
     )
 }
 

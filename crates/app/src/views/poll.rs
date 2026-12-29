@@ -257,7 +257,7 @@ fn state_for_votes(view: &WeakEntity<ConversationView>, cx: &App) -> Option<Enti
 /// the message as votes arrive.
 pub fn open_votes(view: WeakEntity<ConversationView>, state: Option<Entity<AppState>>, message_id: i64, window: &mut Window, cx: &mut App) {
     let Some(state) = state else { return };
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let palette = Palette::get(cx);
         let found = view.upgrade().and_then(|v| {
             let v = v.read(cx);
@@ -646,7 +646,7 @@ impl Render for PollForm {
 pub fn open_create(state: Entity<AppState>, conversation: ConversationId, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| PollForm::new(Some(state.clone()), window, cx));
     form.read(cx).question.clone().update(cx, |input, cx| input.focus(window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
+    crate::views::common::open_dialog(window, cx, move |dialog, _, cx| {
         let ready = form.read(cx).can_send(cx);
         let (send_form, send_state, chat) = (form.clone(), state.clone(), conversation.clone());
         dialog

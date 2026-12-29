@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, AvailableSpace, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, PaintQuad, Pixels, Style, TextAlign, TextRun, Window, WrappedLine,
+    InspectorElementId, LayoutId, PaintQuad, Pixels, Style, TextAlign, TextRun, Window, WrappedLine,
     fill, point, px, relative, size,
 };
 
@@ -81,14 +81,6 @@ pub struct Prepainted {
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     origin: gpui_kit::Point<Pixels>,
-}
-
-impl IntoElement for RichTextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for RichTextElement {

@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
-use futures::StreamExt as _;
+use futures::channel::oneshot;
+use futures::future::Shared;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global};
 use signal_backend::{Backend, CallLines, Config};
 // The list of accounts is shared with the terminal app, which can open one.
@@ -106,6 +108,12 @@ pub struct Accounts {
     summaries: HashMap<String, Summary>,
     /// Why accounts couldn't be opened, for the window to say once it's open.
     pub startup_errors: Vec<String>,
+    /// Resolves once the window is up (`window_is_up` drops the sender).
+    /// The backends' events and what's done in notifications wait for it:
+    /// the views act on what they're told as it happens, so anything
+    /// before they exist (gpui opens windows asynchronously) would be lost.
+    window_up: Shared<oneshot::Receiver<()>>,
+    until_window_up: Option<oneshot::Sender<()>>,
 }
 
 /// What the window shows of an account it doesn't: its name, photo and
@@ -170,6 +178,7 @@ impl Accounts {
             registry.active = Some(entry.id);
             save(&launch.root, &registry)?;
         }
+        let (until_window_up, window_up) = oneshot::channel();
         let entity = cx.new(|cx| {
             let mut this = Accounts {
                 launch,
@@ -181,6 +190,8 @@ impl Accounts {
                 running: Running::default(),
                 summaries: HashMap::new(),
                 startup_errors: Vec::new(),
+                window_up: window_up.shared(),
+                until_window_up: Some(until_window_up),
             };
             this.start_notifications(cx);
             this
@@ -211,6 +222,12 @@ impl Accounts {
         Ok(entity)
     }
 
+    /// Lets in the backends' events and what's done in notifications, now
+    /// that the window is there to act on them.
+    pub fn window_is_up(&mut self) {
+        self.until_window_up = None;
+    }
+
     /// The app's accounts as `backends` (made up, from 0), the first shown.
     #[cfg(test)]
     pub(crate) fn for_test(
@@ -218,7 +235,20 @@ impl Accounts {
         backends: Vec<(Backend, futures::channel::mpsc::UnboundedReceiver<signal_backend::Event>)>,
         cx: &mut App,
     ) -> Entity<Accounts> {
+        let entity = Self::for_test_before_window(root, backends, cx);
+        entity.update(cx, |this, _| this.window_is_up());
+        entity
+    }
+
+    /// `for_test`, until `window_is_up` as while the window is opening.
+    #[cfg(test)]
+    pub(crate) fn for_test_before_window(
+        root: PathBuf,
+        backends: Vec<(Backend, futures::channel::mpsc::UnboundedReceiver<signal_backend::Event>)>,
+        cx: &mut App,
+    ) -> Entity<Accounts> {
         let launch = Launch { root, key_store: KeyStore::File, device_name: "test".into(), demo: true, call_lines: CallLines::default() };
+        let (until_window_up, window_up) = oneshot::channel();
         let entity = cx.new(|_| Accounts {
             launch,
             registry: Registry::default(),
@@ -229,6 +259,8 @@ impl Accounts {
             running: Running::default(),
             summaries: HashMap::new(),
             startup_errors: Vec::new(),
+            window_up: window_up.shared(),
+            until_window_up: Some(until_window_up),
         });
         entity.update(cx, |this, cx| {
             for (i, (backend, events)) in backends.into_iter().enumerate() {
@@ -264,7 +296,9 @@ impl Accounts {
         }
         self.running.lock().unwrap_or_else(|e| e.into_inner()).push(state.read(cx).backend.clone());
         let pump_state = state.clone();
+        let window_up = self.window_up.clone();
         cx.spawn(async move |_, cx| {
+            let _ = window_up.await;
             while let Some(event) = events.next().await {
                 pump_state.update(cx, |state, cx| state.handle(event, cx));
             }
@@ -302,7 +336,9 @@ impl Accounts {
         if self.notifier.is_none() {
             return;
         }
+        let window_up = self.window_up.clone();
         cx.spawn(async move |this, cx| {
+            let _ = window_up.await;
             while let Some(action) = rx.next().await {
                 let routed = this.update(cx, |this, cx| {
                     let (account, action) = crate::notifications::route(action);

@@ -52,12 +52,10 @@ impl Harness {
             window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds { origin: Default::default(), size: size(px(1000.), px(900.)) })),
             ..Default::default()
         };
-        let (window, _sidebar) = cx
-            .update(|cx| {
-                let state = state.clone();
-                gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
-            })
-            .unwrap();
+        let (window, _sidebar) = crate::views::test_support::opened(cx, |cx| {
+            let state = state.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| crate::views::sidebar::Sidebar::new(state, window, cx)))
+        });
         let window: AnyWindowHandle = window;
         let settings = cx
             .update_window(window, |_, window, cx| super::show(state.clone(), Page::General, window, cx))
