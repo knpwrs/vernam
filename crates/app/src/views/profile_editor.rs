@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, ObjectFit, SharedString, Subscription, Task, Window,
-    deferred, div, img, px,
+    div, img, px,
 };
 use signal_backend::profiles::{ABOUT_BYTES, ABOUT_GRAPHEMES, AvatarChange, DEFAULT_BIOS, NAME_BYTES, NAME_GRAPHEMES, ProfileEdit};
 use signal_backend::usernames::{self, DISCRIMINATOR_MAX_LENGTH, Reservation, UsernameProblem};
@@ -743,7 +743,7 @@ impl ProfileEditor {
                     .relative()
                     .debug_selector(|| "profile-about".into())
                     .child(Input::new(&self.about).prefix(emoji_button).when_some(left, |i, left| i.suffix(left)))
-                    .when_some(self.picker.clone(), |d, picker| d.child(deferred(div().absolute().top(px(40.)).left_0().child(picker)))),
+                    .when_some(self.picker.clone(), |d, picker| d.child(crate::views::common::floating(div().absolute().top(px(40.)).left_0().child(picker)))),
             )
             .child(div().flex().flex_col().children(DEFAULT_BIOS.iter().enumerate().map(|(ix, (emoji, text))| {
                 let (emoji, text) = (*emoji, *text);
@@ -1001,6 +1001,16 @@ mod tests {
 
     fn own(state: &Entity<AppState>, cx: &mut VisualTestContext) -> OwnProfile {
         state.read_with(cx, |s, _| s.own_profile.clone().unwrap_or_default())
+    }
+
+    #[gpui_kit::test]
+    fn the_about_emoji_picker_is_over_the_dialog(cx: &mut TestAppContext) {
+        let (backend, state, mut cx, _dir) = demo(cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| open_at(state.clone(), Page::About, window, cx));
+        press(cx, "profile-about-emoji");
+        assert!(crate::views::test_support::painted_over_dialog(cx, crate::views::emoji_picker::PICKER_WIDTH, 440.));
+        backend.shutdown();
     }
 
     #[gpui_kit::test]

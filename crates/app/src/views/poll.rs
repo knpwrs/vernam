@@ -13,7 +13,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, WeakEntity, Window, anchored, deferred, div,
+    Anchor, AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, WeakEntity, Window, anchored, div,
     px,
 };
 use signal_backend::Command;
@@ -579,7 +579,7 @@ impl PollForm {
                         .child(Icon::new(IconName::FaceSlightlySmiling).size_4().text_color(palette.text_secondary)),
                 )
                 .when(open, |d| {
-                    d.child(deferred(
+                    d.child(crate::views::common::floating(
                         anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(
                             div()
                                 .pt_1()
@@ -779,6 +779,16 @@ mod tests {
         form.update(&mut cx, |f, _| f.picking_for = Some(first.clone()));
         pick(&mut cx, "🌮");
         assert_eq!(first.read_with(&cx, |i, _| i.value().to_string()), full);
+        backend.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn an_options_emoji_picker_is_over_the_dialog(cx: &mut gpui_kit::TestAppContext) {
+        use crate::views::test_support::{click_at, demo, painted_over_dialog};
+        let (backend, state, mut cx, _dir) = demo(cx);
+        cx.update(|window, cx| open_create(state.clone(), ConversationId("g:demo".into()), window, cx));
+        click_at(&mut cx, "poll-new-option-emoji-0");
+        assert!(painted_over_dialog(&mut cx, crate::views::emoji_picker::PICKER_WIDTH, 440.));
         backend.shutdown();
     }
 }
