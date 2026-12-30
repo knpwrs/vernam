@@ -249,6 +249,9 @@ this revision on 2026-11-05. Changes:
   server answers an unlinked device that way, and upstream's generic
   websocket error left the app retrying, shown as offline, instead of
   reporting the device unlinked.
+- `src/push_service/mod.rs`: `#[expect(deprecated)]` on rustls's ring
+  provider, deprecated since rustls 0.23.48 for having no post-quantum key
+  exchange.
 - `src/websocket/account.rs`, `src/push_service/linking.rs`: no `spqr`
   capability (Desktop commit 925660a1).
 - `src/cipher.rs`: a sealed sender message whose certificate names a

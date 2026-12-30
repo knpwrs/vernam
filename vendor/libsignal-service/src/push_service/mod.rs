@@ -92,6 +92,8 @@ impl PushService {
 
         // Use the ring provider except if the application already installed one.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
+            // Deprecated only for having no post-quantum key exchange.
+            #[expect(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
 

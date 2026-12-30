@@ -88,7 +88,9 @@ rayon = "1"
 libjpeg-turbo-rs = { version = "=0.10.1", default-features = false, features = ["std"] }
 # Decodes a JPEG strictly before and after it's made smaller, to
 # check the pixels didn't change (the version `image` uses).
-zune-jpeg = "0.5"
+# Pinned, as it decodes received JPEGs: 0.5.17 is nearly three times the size,
+# and `rg -w unsafe src/` finds 224 lines to 0.5.15's 85. Read those before moving.
+zune-jpeg = "=0.5.15"
 imagesize = "0.15"
 # TIFF/BMP (what macOS often puts on the clipboard) become PNG before sending.
 # Quote thumbnails decode what was quoted (JPEG, WebP and GIF too).

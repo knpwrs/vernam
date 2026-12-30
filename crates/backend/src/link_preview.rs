@@ -184,6 +184,8 @@ fn parse_date(raw: &str) -> Option<i64> {
 /// TLS for arbitrary sites: ring, checked against the system trust store.
 pub(crate) fn tls_config() -> anyhow::Result<rustls::ClientConfig> {
     use rustls_platform_verifier::BuilderVerifierExt as _;
+    // Deprecated only for having no post-quantum key exchange.
+    #[expect(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?

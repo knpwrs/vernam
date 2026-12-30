@@ -315,6 +315,8 @@ pub(crate) fn signal_tls() -> anyhow::Result<rustls::ClientConfig> {
     for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
         roots.add(cert?)?;
     }
+    // Deprecated only for having no post-quantum key exchange.
+    #[expect(deprecated)]
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?

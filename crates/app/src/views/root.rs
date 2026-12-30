@@ -1522,9 +1522,10 @@ mod tests {
         let stranger = request(&mut cx, &state, STRANGER);
         click(&mut cx, "mr-report");
         click(&mut cx, "mr-confirm-report-block");
-        wait(&mut cx, "the block", &|cx| state.read_with(cx, |s, _| s.conversation(&stranger).is_some_and(|c| c.blocked)));
+        // The demo saves the report after the block.
+        wait(&mut cx, "the report", &|cx| state.read_with(cx, |s, _| s.conversation(&stranger).is_some_and(|c| c.reported)));
         let chat = state.read_with(&cx, |s, _| s.conversation(&stranger).cloned()).unwrap();
-        assert!(chat.reported && chat.message_request == signal_store::MessageRequestResponse::BlockAndSpam);
+        assert!(chat.blocked && chat.message_request == signal_store::MessageRequestResponse::BlockAndSpam);
         // Blocked and reported: Delete and Unblock, no Accept or Report.
         wait(&mut cx, "the blocked bar", &|cx| cx.debug_bounds("mr-unblock").is_some());
         assert!(cx.debug_bounds("mr-delete").is_some() && cx.debug_bounds("mr-accept").is_none());
